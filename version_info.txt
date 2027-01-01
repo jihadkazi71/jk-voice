@@ -1,0 +1,34 @@
+# Windows version resource for JKVoice.exe (PyInstaller version file).
+VSVersionInfo(
+  ffi=FixedFileInfo(
+    filevers=(1, 0, 0, 0),
+    prodvers=(1, 0, 0, 0),
+    mask=0x3f,
+    flags=0x0,
+    OS=0x40004,
+    fileType=0x1,
+    subtype=0x0,
+    date=(0, 0),
+  ),
+  kids=[
+    StringFileInfo(
+      [
+        StringTable(
+          "040904B0",
+          [
+            StringStruct("CompanyName", "MD Jihad Kazi"),
+            StringStruct("FileDescription",
+                         "JK Voice - Bangla + English dictation, 100% local"),
+            StringStruct("FileVersion", "1.0.0"),
+            StringStruct("InternalName", "JKVoice"),
+            StringStruct("LegalCopyright", "Copyright (c) 2027 MD Jihad Kazi"),
+            StringStruct("OriginalFilename", "JKVoice.exe"),
+            StringStruct("ProductName", "JK Voice"),
+            StringStruct("ProductVersion", "1.0.0"),
+          ],
+        )
+      ]
+    ),
+    VarFileInfo([VarStruct("Translation", [1033, 1200])]),
+  ],
+)

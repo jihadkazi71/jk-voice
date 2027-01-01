@@ -1,0 +1,100 @@
+# JK Voice
+
+Bangla + English voice dictation, Wispr Flow style, kintu **100% local**.
+Telegram TinyASR engine diye chole. Kono cloud nai, kono API key nai,
+kono masik khorcha nai. Tomar voice PC-r baire jay na.
+
+![JK Voice settings](screenshots/jk-settings-general.png)
+
+## Download ar install (Windows)
+
+**Note:** Ei repository ar release **private**. Download korte hole
+nijer GitHub account-e login kore thakte hobe, onno keu download
+korte parbe na.
+
+1. GitHub repo-r **Releases** page-e jao (login kora thaka lagbe).
+2. **JK-Voice-Setup.exe** download kore double-click koro.
+3. Install wizard-e Desktop shortcut ar Windows start-e auto chalu
+   hobe kina select koro. Admin permission lagbe na, per-user install.
+4. Install sesh hole JK Voice nijei chalu hobe, welcome card dekhabe.
+   Prothombar Bangla + English voice model download hobe (pray 70 MB),
+   tarpor puropuri offline chole.
+
+Portable version chaile **JK-Voice-Portable.zip** extract kore
+`JKVoice.exe` chalao, install lagbe na.
+
+Python age theke install thaka lagbe na. Uninstall: Windows Settings >
+Apps > JK Voice. Settings ar history `%APPDATA%\JKVoice`-e theke jay,
+tai abar install korle ager setup-i fire ashe.
+
+Fallback (exe na thakle): source zip extract kore **Install.bat**
+double-click korle portable Python diye setup hoye jay.
+
+## Babohar
+
+- **Ctrl+Windows** press koro, bolo, abar **Ctrl+Windows** press koro.
+  Lekha cursor jekhane ache sekhane paste hoye jabe.
+- Chaile **hold** koreo bolte paro: Ctrl+Win dhore bolo, chharlei paste.
+  Short tap = start/stop toggle, lomba hold = push-to-talk. Dutoi chole.
+- Age Ctrl dhoro, tarpor Windows key press koro. Start menu khulbe na.
+- Bolte bolte screen-er niche JK Voice pill-e live lekha, waveform ar
+  language badge (বাংলা / EN) dekhabe.
+- **Language bodlano:** Ctrl+Shift+L, othoba tray icon-e right-click
+  kore বাংলা / English.
+- **Bangla bakke English word:** Bangla bolte bolte "meeting, client,
+  project report" bolle ogulo English script-ei likhbe:
+  `আমি আজকে meeting-এ client-এর সাথে project report নিয়ে কথা বলব।`
+  Settings-e "English word English-ei likhbe" option default on.
+  "Smart mixed mode" on thakle English model diye final check hoy,
+  accuracy bare, ektu somoy beshi lage.
+
+## Settings
+
+Tray icon (ghori-r pashe, JK logo) double-click ba right-click > Settings.
+Sidebar-e page vag kora: General, Hotkey, Language, Dictionary,
+History, About.
+
+- Hotkey bodlano jay (jemon `ctrl+space`, `f9`, `ctrl+shift+d`),
+  key-cap chip-e dekhabe.
+- Mode: Smart / Toggle / Hold.
+- Microphone select.
+- Lekha kivabe bosbe: auto paste (Ctrl+V) / type kore / shudhu clipboard.
+- Punctuation, filler word (মানে, আসলে, um, uh) bad deya.
+- Dictionary: brand name (JK Voice, Rainfall Media, Scalventure) proti
+  line-e ekta. Bangla uchcharon theke English chaile: `মিটিং = meeting`
+  evabe lekho.
+- History page-e shesh 50-ta dictation, Copy button-e copy.
+
+Settings thake `%APPDATA%\JKVoice\settings.json`-e, history o sekhanei.
+Log: `%APPDATA%\JKVoice\jk-voice.log`.
+
+## Problem hole
+
+- **Mic kaj kore na:** Windows Settings > Privacy & security > Microphone
+  > "Let desktop apps access your microphone" on koro. Settings window-e
+  sothik microphone select korecho kina dekho.
+- **Hotkey kaj kore na:** Onno app eki hotkey dhore rekheche kina dekho
+  (Wispr Flow chalu thakle bondho koro). Settings theke hotkey bodle dao.
+- **Admin app-e paste hoy na:** Windows niyom: normal app admin (Run as
+  administrator) window-te paste korte pare na. JK Voice-keo admin
+  hisebe chalale hobe, na hole clipboard mode use koro.
+- **Antivirus / SmartScreen sotorko kore:** Global hotkey shunte keyboard
+  hook lage, ar installer code-signed na, tai Windows prothombar
+  "More info > Run anyway" chaite pare. App ta local, voice ba lekha
+  kothao pathay na.
+- **Prothom dictation slow:** Model prothombar load hoy. Erpor memory-tei
+  thake, fast hobe.
+
+## Developer note
+
+- Engine: pytinyasr 0.1.0 (Telegram TinyASR, Apache 2.0), Bangla pack
+  `bn`, English pack `en-es-it-pt`, 16 kHz mono, CPU-tei chole.
+- Code: `app/` folder. Test: `python -m pytest tests/ -q`
+- Self-test (GUI/mic chara): `python run.py --selftest`,
+  version: `python run.py --version`
+- Windows build: GitHub Actions workflow
+  `.github/workflows/build-windows.yml` push holei windows-latest-e
+  PyInstaller diye `JKVoice.exe`, Inno Setup diye
+  `JK-Voice-Setup.exe` ar portable zip baniye Release-e publish kore.
+  Local Windows-e banate chaile `build_exe.bat` chalao.
+- Logo/icon: `python tools/make_icon.py` (Pillow lage, dev-only).

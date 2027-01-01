@@ -1,0 +1,137 @@
+"""Windows integration: paste at cursor, autostart, tray icon."""
+from __future__ import annotations
+
+import logging
+import sys
+
+log = logging.getLogger(__name__)
+RUN_KEY = r"Software\Microsoft\Windows\CurrentVersion\Run"
+RUN_VALUE = "JKVoice"
+_OLD_RUN_VALUE = "KataDictate"  # pre-rebrand, removed on set (internal)
+
+
+def launch_command() -> str:
+    """Command Windows should run at login / from the shortcut."""
+    if getattr(sys, "frozen", False):
+        return f'"{sys.executable}"'
+    from pathlib import Path
+
+    root = Path(__file__).resolve().parent.parent
+    pythonw = Path(sys.executable).with_name(
+        "pythonw.exe" if sys.platform.startswith("win") else "pythonw")
+    exe = pythonw if pythonw.exists() else Path(sys.executable)
+    return f'"{exe}" "{root / "run.py"}"'
+
+
+def set_autostart(enabled: bool) -> bool:
+    if not sys.platform.startswith("win"):
+        log.info("autostart only on Windows (enabled=%s)", enabled)
+        return False
+    try:
+        import winreg
+
+        with winreg.OpenKey(winreg.HKEY_CURRENT_USER, RUN_KEY, 0,
+                            winreg.KEY_SET_VALUE) as key:
+            # Clean up the pre-rebrand autostart entry, if any.
+            try:
+                winreg.DeleteValue(key, _OLD_RUN_VALUE)
+            except FileNotFoundError:
+                pass
+            if enabled:
+                winreg.SetValueEx(key, RUN_VALUE, 0, winreg.REG_SZ, launch_command())
+            else:
+                try:
+                    winreg.DeleteValue(key, RUN_VALUE)
+                except FileNotFoundError:
+                    pass
+        return True
+    except Exception as exc:
+        log.warning("autostart set fail: %s", exc)
+        return False
+
+
+def get_autostart() -> bool:
+    if not sys.platform.startswith("win"):
+        return False
+    try:
+        import winreg
+
+        with winreg.OpenKey(winreg.HKEY_CURRENT_USER, RUN_KEY) as key:
+            winreg.QueryValueEx(key, RUN_VALUE)
+            return True
+    except Exception:
+        return False
+
+
+class Paster:
+    """Put text at the cursor of the active app. Main thread only."""
+
+    def __init__(self, clipboard, timer_factory):
+        self.clipboard = clipboard
+        self._timer_factory = timer_factory
+
+    def deliver(self, text: str, mode: str) -> str:
+        """Returns how it was delivered: paste / type / clipboard."""
+        if mode == "clipboard":
+            self.clipboard.setText(text)
+            return "clipboard"
+        if mode == "type":
+            self._type(text)
+            return "type"
+        # paste: clipboard + Ctrl+V, then restore previous clipboard text
+        previous = self.clipboard.text()
+        try:
+            self.clipboard.setText(text)
+            import keyboard
+            import time
+
+            time.sleep(0.05)
+            keyboard.send("ctrl+v")
+        except Exception as exc:
+            log.warning("paste fail (%s), typing instead", exc)
+            self._type(text)
+            return "type"
+        if previous and previous != text:
+            timer = self._timer_factory()
+            timer.setSingleShot(True)
+            timer.timeout.connect(lambda: self.clipboard.setText(previous))
+            timer.start(450)
+        return "paste"
+
+    @staticmethod
+    def _type(text: str) -> None:
+        import keyboard
+
+        keyboard.write(text, delay=0.005)
+
+
+def make_tray_icon(size: int = 64):
+    """JK Voice logo icon from bundled assets, drawn fallback if missing."""
+    from PySide6.QtCore import Qt
+    from PySide6.QtGui import QColor, QFont, QIcon, QPainter, QPixmap
+
+    from .assets import asset_path
+
+    icon = QIcon()
+    for name in ("jk-voice-16.png", "jk-voice-24.png", "jk-voice-32.png",
+                 "jk-voice-48.png", "jk-voice-64.png", "jk-voice-128.png",
+                 "jk-voice-256.png"):
+        path = asset_path(name)
+        if path.is_file():
+            icon.addFile(str(path))
+    if not icon.isNull():
+        return icon
+    pixmap = QPixmap(size, size)
+    pixmap.fill(Qt.transparent)
+    painter = QPainter(pixmap)
+    painter.setRenderHint(QPainter.Antialiasing)
+    painter.setPen(Qt.NoPen)
+    painter.setBrush(QColor("#161311"))
+    painter.drawRoundedRect(2, 2, size - 4, size - 4, size // 4, size // 4)
+    painter.setPen(QColor("#FFF7ED"))
+    font = QFont("Segoe UI", int(size * 0.34))
+    font.setBold(True)
+    painter.setFont(font)
+    painter.drawText(pixmap.rect(), Qt.AlignCenter, "JK")
+    painter.end()
+    return QIcon(pixmap)
