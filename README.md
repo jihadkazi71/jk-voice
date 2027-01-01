@@ -134,3 +134,18 @@ Log: `%APPDATA%\JKVoice\jk-voice.log`.
   `JK-Voice-Setup.exe` ar portable zip baniye Release-e publish kore.
   Local Windows-e banate chaile `build_exe.bat` chalao.
 - Logo/icon: `python tools/make_icon.py` (Pillow lage, dev-only).
+
+## Privacy
+
+JK Voice is 100% local. Voice, text and settings never leave your computer.
+The only network use is the one-time download of the open source TinyASR
+Bangla and English models on first run. No account, no telemetry, no ads.
+
+## Code signing policy
+
+Free code signing provided by SignPath.io, certificate by SignPath Foundation.
+
+Windows releases of JK Voice are built from this public repository by GitHub
+Actions and signed through SignPath Foundation so Windows can verify the
+publisher. Only binaries built from this source code are signed, and every
+release is approved manually by the maintainer, MD Jihad Kazi.
