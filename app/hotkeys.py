@@ -59,9 +59,47 @@ def parse_hotkey(text: str) -> list:
             part = "ctrl"
         if part not in KNOWN_KEYS:
             raise ValueError(f"Unknown key: {part}")
-        if part not in normalised:
-            normalised.append(part)
+        if part in normalised:
+            raise ValueError(f"Ek key dubar deya jabe na: {part}")
+        normalised.append(part)
     return normalised
+
+
+MODIFIERS = {"ctrl", "windows", "shift", "alt"}
+
+
+def validate_hotkey(text: str) -> list:
+    """Stricter than parse_hotkey: a hotkey must not hijack normal typing.
+
+    Rejects a single letter/digit/punctuation key, a single modifier
+    (only Ctrl or only Win would fire constantly), and duplicates
+    (parse_hotkey). A single function key (f9) and modifier combos
+    like ctrl+windows are fine.
+    """
+    parts = parse_hotkey(text)
+    if len(parts) == 1:
+        only = parts[0]
+        if only in MODIFIERS:
+            raise ValueError(
+                f"Shudhu {only} hotkey hobe na, sathe arekta key lagbe "
+                "(jemon ctrl+windows)")
+        if not (only.startswith("f") and only[1:].isdigit()):
+            raise ValueError(
+                f"Shudhu '{only}' hotkey hole lekhar somoy badha dibe. "
+                "Ctrl/Alt sathe dao (jemon ctrl+space) ba f9 type key dao")
+    return parts
+
+
+def validate_hotkey_pair(dictate: str, language: str) -> None:
+    """Both hotkeys valid, and neither may shadow the other."""
+    first = set(validate_hotkey(dictate))
+    second = set(validate_hotkey(language))
+    if first == second:
+        raise ValueError("Dui hotkey ek hote parbe na")
+    if first < second or second < first:
+        raise ValueError(
+            "Ek hotkey arektar ongsho hole duita ek sathe fire hobe, "
+            "alada hotkey dao")
 
 
 def format_hotkey(text: str) -> str:
@@ -304,6 +342,7 @@ class GlobalHotkeys:
 
     def configure(self, dictate_hotkey: str, language_hotkey: str) -> None:
         # Validate first so a bad setting never kills the working hook.
+        validate_hotkey_pair(dictate_hotkey, language_hotkey)
         dictate = ComboTracker(dictate_hotkey, replay=self._replay)
         language = ComboTracker(language_hotkey, replay=self._replay)
         with self._lock:
@@ -336,8 +375,12 @@ class GlobalHotkeys:
             self._timer = None
 
     def _sync_timer(self):
-        tracker = self.dictate_tracker
-        if tracker is not None and tracker.buffering:
+        # Both trackers can buffer a Windows-first press (the language
+        # hotkey may also contain Win), so both need grace expiry.
+        buffering = any(t is not None and t.buffering
+                        for t in (self.dictate_tracker,
+                                  self.language_tracker))
+        if buffering:
             if self._timer is None:
                 self._timer = threading.Timer(
                     ComboTracker.GRACE_SECONDS + 0.02, self._on_grace_expired)
@@ -349,8 +392,10 @@ class GlobalHotkeys:
     def _on_grace_expired(self):
         with self._lock:
             self._timer = None
-            if self.dictate_tracker is not None:
-                self.dictate_tracker.expire()
+            for tracker in (self.dictate_tracker, self.language_tracker):
+                if tracker is not None:
+                    tracker.expire()
+            self._sync_timer()
 
     def _on_event(self, event) -> bool:
         """Blocking hook: return False to suppress, True to pass through."""
@@ -390,6 +435,9 @@ class GlobalHotkeys:
     def stop(self) -> None:
         with self._lock:
             self._cancel_timer()
+            for tracker in (self.dictate_tracker, self.language_tracker):
+                if tracker is not None:
+                    tracker.reset()
         if self._hook is not None:
             try:
                 import keyboard

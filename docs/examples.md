@@ -1,6 +1,6 @@
 # JK Voice Example Corpus
 
-68 regression cases from the user's
+128 regression cases from the user's
 work domains. Tests run every case through code-switch + corrections
 + smart punctuation. Source: app/examples.py.
 

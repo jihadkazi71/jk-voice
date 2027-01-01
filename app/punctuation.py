@@ -26,7 +26,9 @@ BN_QUESTION_ENDINGS = (
 )
 # Embedded-question guards: "আমি জানি না কি হবে" is a statement.
 BN_EMBEDDED_GUARDS = ("জানি না", "জানা নাই", "জানা নেই", "বুঝি না", "বুঝছি না",
-                      "বুঝতে পারছি না", "ঠিক জানি না")
+                      "বুঝতে পারছি না", "ঠিক জানি না", "জানি কেন",
+                      "কেমন করে যেন", "কেমন যেন", "কেন যেন",
+                      "কীভাবে যেন", "কিভাবে যেন")
 BN_EXCLAIM_START = {"বাহ", "ওয়াও", "ওয়াও", "অসাধারণ", "সাবধান",
                     "খবরদার", "ইশ", "আহা", "দারুণ", "চমৎকার"}
 BN_COMMA_BEFORE = {"কিন্তু", "তবে", "অথবা", "কারণ", "যাতে", "নাহলে",
@@ -35,14 +37,25 @@ EN_WH = {"what", "why", "when", "where", "who", "whom", "whose",
          "which", "how"}
 EN_AUX = {"is", "are", "was", "were", "do", "does", "did", "can",
           "could", "will", "would", "should", "have", "has", "had",
-          "am", "shall", "may", "might"}
+          "am", "shall", "may", "might", "can't", "couldn't",
+          "won't", "wouldn't", "shouldn't", "don't", "doesn't",
+          "didn't", "isn't", "aren't", "wasn't", "weren't",
+          "haven't", "hasn't", "hadn't"}
 EN_PRONOUNS = {"i", "you", "he", "she", "it", "we", "they", "there",
                "this", "that"}
-EN_EXCLAIM_START = {"wow", "amazing", "incredible", "careful",
-                    "watch", "stop", "hurry"}
+# stop/watch/hurry are plain imperatives, not exclamations.
+EN_EXCLAIM_START = {"wow", "amazing", "incredible", "careful"}
+BN_EXCLAIM_ADJECTIVE = {"অসাধারণ", "দারুণ", "চমৎকার"}
+EN_EXCLAIM_ADJECTIVE = {"amazing", "incredible"}
 EN_COMMA_BEFORE = {"but", "because", "although", "though", "whereas"}
+# "send the file okay" is an instruction, not a tag question.
 EN_TAG_ENDINGS = ("right", "isn't it", "isnt it", "don't you",
-                  "dont you", "aren't you", "won't you", "okay")
+                  "dont you", "aren't you", "won't you")
+EN_IMPERATIVE_START = {"send", "do", "check", "make", "take", "go",
+                       "come", "call", "tell", "give", "put", "set",
+                       "update", "upload", "download", "please",
+                       "stop", "watch", "open", "close", "start",
+                       "finish", "write", "read", "fix", "add"}
 
 _TERMINALS = "।.!?…"
 _STRIP = "।.!?…,:;"
@@ -66,14 +79,23 @@ def _has_bangla(text: str) -> bool:
 
 def _is_bn_question(text: str, toks: list) -> bool:
     lowered = text.lower()
+    clean = [_clean_token(t) for t in toks]
+    # Embedded clauses stay statements even when they end in কিনা:
+    # "জানি না সে আসবে কিনা", "আমি জানি কেন সে আসে নাই",
+    # "কেমন করে যেন সব ঠিক হয়ে গেল", "কে জানে কী হবে".
+    if any(guard in lowered for guard in BN_EMBEDDED_GUARDS):
+        return False
+    if clean[:2] == ["কে", "জানে"] and len(clean) > 2:
+        return False
+    if "কে জানে" in lowered and not lowered.rstrip(_STRIP).endswith("জানে"):
+        return False
     if any(lowered.rstrip(_STRIP).endswith(end) for end in BN_QUESTION_ENDINGS):
         return True
-    clean_end = [_clean_token(t) for t in toks]
+    clean_end = clean
     if clean_end and clean_end[-1] in ("কিনা", "তো"):
         return True  # "upload হয়েছে কিনা?" / "মনে আছে তো?"
     if "কিনা" in clean_end and clean_end[-1] in ("জানো", "জানতে"):
         return True
-    clean = [_clean_token(t) for t in toks]
     # "কি সুন্দর ..." is an exclamation, not a question.
     if clean[:1] == ["কি"] and len(clean) > 1 and clean[1] in (
             "সুন্দর", "ভালো", "চমৎকার", "মজা", "দারুণ"):
@@ -88,8 +110,6 @@ def _is_bn_question(text: str, toks: list) -> bool:
     # "কবে হবে জানতে চাই", "জানি না কি হবে".
     if lowered.rstrip(_STRIP).endswith(("জানতে চাই", "জানতে চাচ্ছি")):
         return False
-    if any(guard in lowered for guard in BN_EMBEDDED_GUARDS):
-        return False
     return True
 
 
@@ -98,7 +118,12 @@ def _is_en_question(toks: list) -> bool:
     if not clean:
         return False
     joined = " ".join(clean)
-    if any(joined.endswith(tag) for tag in EN_TAG_ENDINGS) and len(clean) >= 3:
+    if any(joined.endswith(tag) for tag in EN_TAG_ENDINGS) \
+            and len(clean) >= 3 \
+            and clean[0] not in EN_IMPERATIVE_START:
+        return True
+    if clean[0] in ("what's", "how's", "where's", "who's", "when's",
+                    "why's", "whats", "hows"):
         return True
     first = clean[0]
     second = clean[1] if len(clean) > 1 else ""
@@ -111,7 +136,22 @@ def _is_en_question(toks: list) -> bool:
         # but "what I said was true" (pronoun + verb) is a statement.
         if second in EN_PRONOUNS:
             return False
+        past = ("told", "came", "went", "said", "happened", "did",
+                "made", "took", "gave", "saw", "got", "performed")
+        if second in past or (second.endswith("ed") and len(second) > 3):
+            # "what happened" question; "what happened was bad"
+            # embedded statement.
+            return not any(t in EN_AUX for t in clean[2:])
         if any(t in EN_AUX for t in clean[1:5]):
+            return True
+        # "who told you that", "what happened", "which campaign
+        # performed best": wh + past-tense verb is a question,
+        # unless an auxiliary later makes it embedded
+        # ("what happened was bad").
+        verb_at = [i for i, t in enumerate(clean[1:5], 1)
+                   if t in past or (t.endswith("ed") and len(t) > 3)]
+        if verb_at and not any(t in EN_AUX
+                               for t in clean[verb_at[0] + 1:]):
             return True
         # Bare wh start with a verb later, e.g. "why meeting cancel holo"
         # is handled by Bangla rules; English wh + noun phrase alone
@@ -120,7 +160,10 @@ def _is_en_question(toks: list) -> bool:
             and second not in ("a", "an", "the")
     if first in EN_AUX:
         if first in ("do", "does", "did"):
-            # "do you know" question vs "do the work" imperative.
+            # "do you know" question vs "do the work" / "do it
+            # right" imperative.
+            if second in ("it", "this", "that"):
+                return False
             return second in EN_PRONOUNS
         return len(clean) >= 3  # "is the website live now"
     return False
@@ -130,6 +173,11 @@ def _is_exclamation(text: str, toks: list) -> bool:
     clean = [_clean_token(t) for t in toks]
     if not clean:
         return False
+    if clean[0] in BN_EXCLAIM_ADJECTIVE or \
+            clean[0] in EN_EXCLAIM_ADJECTIVE:
+        # Adjective-initial long sentence is a statement:
+        # "amazing results came from the campaign this month".
+        return len(clean) <= 5
     if clean[0] in BN_EXCLAIM_START or clean[0] in EN_EXCLAIM_START:
         return True
     if clean[:1] == ["কি"] and len(clean) > 1 and clean[1] in (
@@ -234,6 +282,8 @@ def _reported_speech(text: str, language: str) -> str | None:
     if not m:
         return None
     head, speech = m.group(1).strip(), m.group(2).strip().rstrip(_STRIP)
+    if speech.startswith('"'):
+        return None
     if len(_tokens(speech)) < 2:
         return None
     inner_type = sentence_type(speech, language)
@@ -247,6 +297,21 @@ def _capitalise_start(text: str) -> str:
     return re.sub(r"^([a-z])", lambda m: m.group(1).upper(), text)
 
 
+def _greeting_split(text: str, language: str) -> str | None:
+    """hello how are you -> Hello, how are you?"""
+    m = re.match(r"^(hello|hi|hey|হ্যালো)\s+"
+                 r"(how are you|how is it going|how do you do|"
+                 r"কেমন আছো|কেমন আছেন|কেমন আছিস)\s*$",
+                 text.strip(), flags=re.IGNORECASE)
+    if not m:
+        return None
+    greet, rest = m.group(1), m.group(2)
+    if greet.isascii():
+        greet = greet.capitalize()
+        rest = rest.lower()
+    return f"{greet}, {rest}?"
+
+
 # --------------------------------------------------------------------------
 # One sentence
 # --------------------------------------------------------------------------
@@ -256,7 +321,10 @@ def punctuate_sentence(text: str, language: str = "bn") -> str:
     if not text:
         return ""
     existing = ""
-    if text[-1] in _TERMINALS:
+    if text.endswith("...") or text.endswith("…"):
+        existing = "…"
+        text = text.rstrip(".…").strip()
+    elif text[-1] in _TERMINALS:
         existing = text[-1]
         text = text.rstrip(_TERMINALS).strip()
     text = text.rstrip(",;:").strip()
@@ -265,6 +333,9 @@ def punctuate_sentence(text: str, language: str = "bn") -> str:
     quoted = _reported_speech(text, language)
     if quoted:
         return quoted
+    greeting = _greeting_split(text, language)
+    if greeting:
+        return greeting
     text = _fix_numbers(_add_commas(text))
     kind = sentence_type(text, language)
     if existing == "?" and kind == "statement":
@@ -323,8 +394,12 @@ def _segments_from_gaps(text: str, words: list) -> list | None:
 
 
 def _split_existing(text: str) -> list:
-    parts = re.split(r"(?<=[।.!?])\s+", text.strip())
-    return [p for p in parts if p.strip()]
+    # Protect e.g. / i.e. / Mr. / Dr. from sentence splitting.
+    protected = re.sub(r"\b(e\.g|i\.e|mr|mrs|ms|dr|vs)\.",
+                       lambda m: m.group(1) + "\x01", text.strip(),
+                       flags=re.IGNORECASE)
+    parts = re.split(r"(?<=[।.!?])\s+", protected)
+    return [p.replace("\x01", ".") for p in parts if p.strip()]
 
 
 _SPLIT_MARKERS = {"তারপর", "এরপর", "এরপরে", "শেষে", "আরেকটা",

@@ -3,6 +3,7 @@ from __future__ import annotations
 
 import logging
 import queue
+import threading
 
 log = logging.getLogger(__name__)
 SAMPLE_RATE = 16000
@@ -42,37 +43,74 @@ def resolve_device(name: str):
 
 
 class MicRecorder:
-    """Push-to-talk recorder. Callback fills a queue; consumer thread reads."""
+    """Push-to-talk recorder. Callback fills a queue; consumer thread reads.
 
-    def __init__(self, device_name: str = "", on_level=None, on_frame=None):
+    stop() is idempotent and safe before start() (stop-before-start
+    race: a fast tap can stop the session before the mic opens; the
+    mic must then never open, and exactly one end marker is queued).
+    Callback exceptions are reported through on_error, never swallowed
+    silently into a dead stream.
+    """
+
+    def __init__(self, device_name: str = "", on_level=None, on_frame=None,
+                 on_error=None, collect: bool = True):
         self.device_name = device_name
         self.on_level = on_level
         self.on_frame = on_frame
+        self.on_error = on_error
+        self.collect = collect  # False for the settings mic test
         self.chunks: queue.Queue = queue.Queue()
         self._stream = None
         self.level = 0.0
         self._gain = AdaptiveGain()
+        self._lock = threading.Lock()
+        self._stopped = False
+        self._marker_sent = False
+        self._error_reported = False
+
+    @property
+    def stopped(self) -> bool:
+        return self._stopped
+
+    def _report_error(self, exc: Exception) -> None:
+        if self._error_reported:
+            return
+        self._error_reported = True
+        log.warning("mic callback error: %s", exc)
+        if self.on_error is not None:
+            try:
+                self.on_error(exc)
+            except Exception:
+                log.exception("mic on_error handler fail")
 
     def start(self) -> None:
+        with self._lock:
+            if self._stopped:
+                return  # stopped before start: mic never opens
         import sounddevice as sd
 
         def callback(indata, frames, time_info, status):
-            if status:
-                log.debug("mic status: %s", status)
-            samples = indata[:, 0].copy()  # float32 mono
-            import numpy as np
+            try:
+                if status:
+                    log.debug("mic status: %s", status)
+                samples = indata[:, 0].copy()  # float32 mono
+                import numpy as np
 
-            rms = float(np.sqrt(np.mean(np.square(samples)))) if len(samples) else 0.0
-            self.level = gated_level(rms)
-            # Quiet voice gets boosted before TinyASR hears it.
-            self.chunks.put(self._gain.process(samples))
-            if self.on_frame is not None:
-                self.on_frame(rms)
-            if self.on_level is not None:
-                self.on_level(self.level)
+                rms = float(np.sqrt(np.mean(np.square(samples)))) if len(samples) else 0.0
+                self.level = gated_level(rms)
+                if self.collect:
+                    # Quiet voice gets boosted before TinyASR hears it.
+                    self.chunks.put(self._gain.process(samples))
+                if self.on_frame is not None:
+                    self.on_frame(rms)
+                if self.on_level is not None:
+                    self.on_level(self.level)
+            except Exception as exc:
+                self._report_error(exc)
 
+        stream = None
         try:
-            self._stream = sd.InputStream(
+            stream = sd.InputStream(
                 samplerate=SAMPLE_RATE,
                 channels=1,
                 dtype="float32",
@@ -80,22 +118,45 @@ class MicRecorder:
                 device=resolve_device(self.device_name),
                 callback=callback,
             )
-            self._stream.start()
+            stream.start()
         except Exception as exc:
+            if stream is not None:
+                try:
+                    stream.close()
+                except Exception:
+                    pass
             raise MicError(
                 "Microphone khula jay nai. Windows Settings > Privacy > "
                 f"Microphone check koro. ({exc})"
             ) from exc
+        with self._lock:
+            self._stream = stream
+            stop_now = self._stopped
+        if stop_now:
+            # stop() raced with start(): close what we just opened.
+            self._close_stream()
 
-    def stop(self) -> None:
-        if self._stream is not None:
+    def _close_stream(self) -> None:
+        with self._lock:
+            stream, self._stream = self._stream, None
+        if stream is not None:
             try:
-                self._stream.stop()
-                self._stream.close()
+                stream.stop()
             except Exception:
                 pass
-            self._stream = None
-        self.chunks.put(None)  # end marker for the consumer
+            try:
+                stream.close()
+            except Exception:
+                pass
+
+    def stop(self) -> None:
+        with self._lock:
+            self._stopped = True
+            send_marker = not self._marker_sent
+            self._marker_sent = True
+        self._close_stream()
+        if send_marker:
+            self.chunks.put(None)  # end marker for the consumer
 
 
 # -- capture quality: gain, gate, trim, normalize ---------------------------

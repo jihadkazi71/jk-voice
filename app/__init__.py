@@ -1,6 +1,6 @@
 """JK Voice: local Bangla + English dictation powered by TinyASR."""
 
-__version__ = "1.0.2"
+__version__ = "1.0.3"
 APP_NAME = "JK Voice"
 APP_ID = "JKVoice"
 PUBLISHER = "MD Jihad Kazi"

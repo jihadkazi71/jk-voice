@@ -5,18 +5,21 @@ All settings keep working exactly as before; only the presentation changed.
 """
 from __future__ import annotations
 
-from PySide6.QtCore import Qt, Signal
+from PySide6.QtCore import Qt, QTimer, Signal
 from PySide6.QtGui import QColor, QPainter
 from PySide6.QtWidgets import (
     QCheckBox, QComboBox, QFrame, QHBoxLayout, QLabel, QLineEdit,
-    QListWidget, QListWidgetItem, QPlainTextEdit, QPushButton, QScrollArea,
+    QFileDialog, QListWidget, QListWidgetItem, QPlainTextEdit,
+    QProgressBar, QPushButton, QScrollArea,
     QStackedWidget, QVBoxLayout, QWidget,
 )
 
 from . import APP_NAME, PUBLISHER, __version__, theme
 from .assets import logo_pixmap
-from .audio import list_input_devices
-from .hotkeys import format_hotkey, parse_hotkey
+from .audio import MicRecorder, list_input_devices
+from .config import (format_dictionary_export, merge_dictionary,
+                     parse_dictionary_import)
+from .hotkeys import format_hotkey, validate_hotkey_pair
 
 PAGES = ["General", "Hotkey", "Language", "Dictionary", "History", "About"]
 
@@ -187,6 +190,28 @@ class SettingsWindow(QWidget):
             "Smart mixed mode: English model diye final check (ektu slow)")
         self.autostart_check = ToggleSwitch("Windows start hole auto chalu hobe")
         self.minimized_check = ToggleSwitch("Start hole tray-te lukiye thakbe")
+        self.update_check = ToggleSwitch(
+            "Notun version ashle janabe (dine ekbar GitHub check, "
+            "shudhu notification)")
+
+        # Mic test: live level bar, auto-stops, never records to disk.
+        self.mic_test_button = QPushButton("Mic test koro")
+        self.mic_test_button.setCursor(Qt.PointingHandCursor)
+        self.mic_test_button.clicked.connect(self._toggle_mic_test)
+        self.mic_level = QProgressBar()
+        self.mic_level.setRange(0, 100)
+        self.mic_level.setValue(0)
+        self.mic_level.setTextVisible(False)
+        self.mic_level.setFixedHeight(14)
+        self.mic_test_label = QLabel(
+            "Test chalu kore bolo, bar norle mic thik ache.")
+        self.mic_test_label.setObjectName("hint")
+        self.mic_test_label.setWordWrap(True)
+        self._mic_recorder = None
+        self._mic_timer = QTimer(self)
+        self._mic_timer.setInterval(50)
+        self._mic_timer.timeout.connect(self._mic_test_tick)
+        self._mic_ticks = 0
 
         self.dictionary_edit = QPlainTextEdit()
         self.dictionary_edit.setFixedHeight(210)
@@ -196,6 +221,10 @@ class SettingsWindow(QWidget):
             f"color: {theme.RED}; background: transparent; font-weight: 600;")
         self.error_label.setWordWrap(True)
 
+        self.history_search = QLineEdit()
+        self.history_search.setPlaceholderText("History khujo...")
+        self.history_search.textChanged.connect(
+            lambda _text: self.refresh_history())
         self.history_list = QListWidget()
         self.history_list.setObjectName("history")
         self.history_list.itemDoubleClicked.connect(
@@ -289,8 +318,12 @@ class SettingsWindow(QWidget):
             _card("Microphone", [
                 _field("Microphone", self.mic_combo,
                        "Default thik thakle bodlanor dorkar nai."),
+                self.mic_test_button,
+                self.mic_level,
+                self.mic_test_label,
             ]),
-            _card("App", [self.autostart_check, self.minimized_check]),
+            _card("App", [self.autostart_check, self.minimized_check,
+                          self.update_check]),
         ])
 
     def _hotkey_page(self) -> QWidget:
@@ -325,22 +358,47 @@ class SettingsWindow(QWidget):
         ])
 
     def _dictionary_page(self) -> QWidget:
+        import_button = QPushButton("Import (.txt / .json)")
+        import_button.setCursor(Qt.PointingHandCursor)
+        import_button.clicked.connect(self._import_dictionary)
+        export_button = QPushButton("Export")
+        export_button.setCursor(Qt.PointingHandCursor)
+        export_button.clicked.connect(self._export_dictionary)
+        buttons = QWidget()
+        buttons.setObjectName("transparent")
+        row = QHBoxLayout(buttons)
+        row.setContentsMargins(0, 0, 0, 0)
+        row.addWidget(import_button)
+        row.addWidget(export_button)
+        row.addStretch(1)
         return _page("Dictionary", "Brand ar name jeno thik spelling-e ashe.", [
             _card("Custom word", [
                 _field("Proti line-e ekta word", self.dictionary_edit,
                        "Brand / name: JK Voice, Rainfall Media, Scalventure. "
                        "Bangla uchcharon theke English chaile evabe lekho: "
                        "মিটিং = meeting"),
+                buttons,
             ]),
         ])
 
     def _history_page(self) -> QWidget:
         clear = QPushButton("History clear koro")
         clear.clicked.connect(self._clear_history)
+        export = QPushButton("Export (.txt)")
+        export.setCursor(Qt.PointingHandCursor)
+        export.clicked.connect(self._export_history)
+        buttons = QWidget()
+        buttons.setObjectName("transparent")
+        row = QHBoxLayout(buttons)
+        row.setContentsMargins(0, 0, 0, 0)
+        row.addWidget(export)
+        row.addWidget(clear)
+        row.addStretch(1)
         return _page("History", "Shesh 50-ta dictation. Copy button ba "
                                  "double-click-e copy hobe.", [
+            self.history_search,
             self.history_list,
-            clear,
+            buttons,
         ])
 
     def _about_page(self) -> QWidget:
@@ -411,17 +469,22 @@ class SettingsWindow(QWidget):
         self.dual_model_check.setChecked(s.dual_model)
         self.autostart_check.setChecked(s.autostart)
         self.minimized_check.setChecked(s.start_minimized)
+        self.update_check.setChecked(s.update_check)
         self.dictionary_edit.setPlainText("\n".join(s.dictionary))
         self.refresh_history()
 
     def refresh_history(self):
         if not hasattr(self, "history_list"):
             return
+        query = (self.history_search.text().strip().lower()
+                 if hasattr(self, "history_search") else "")
         self.history_list.clear()
-        for entry in self.store.history:
+        for index, entry in enumerate(self.store.history):
+            text = entry.get("text", "")
+            if query and query not in text.lower():
+                continue
             when = entry.get("time", "")[:16].replace("T", " ")
             lang = "বাংলা" if entry.get("language") == "bn" else "EN"
-            text = entry.get("text", "")
             item = QListWidgetItem()
             item.setData(Qt.UserRole, text)
             row = QWidget()
@@ -437,27 +500,131 @@ class SettingsWindow(QWidget):
             copy.setObjectName("copy")
             copy.setCursor(Qt.PointingHandCursor)
             copy.clicked.connect(
-                lambda _=False, t=text: self.copy_requested.emit(t))
+                lambda _=False, tx=text: self.copy_requested.emit(tx))
             row_layout.addWidget(copy)
+            delete = QPushButton("Delete")
+            delete.setObjectName("copy")
+            delete.setCursor(Qt.PointingHandCursor)
+            delete.clicked.connect(
+                lambda _=False, i=index: self._delete_history(i))
+            row_layout.addWidget(delete)
             item.setSizeHint(row.sizeHint())
             self.history_list.addItem(item)
             self.history_list.setItemWidget(item, row)
+
+    def _delete_history(self, index: int):
+        if self.store.delete_history(index):
+            self.refresh_history()
+
+    def _export_history(self):
+        path, _ = QFileDialog.getSaveFileName(
+            self, "History export", "jk-voice-history.txt",
+            "Text file (*.txt)")
+        if not path:
+            return
+        lines = []
+        for entry in reversed(self.store.history):
+            when = entry.get("time", "")[:16].replace("T", " ")
+            lang = entry.get("language", "")
+            lines.append(f"[{when}] [{lang}] {entry.get('text', '')}")
+        try:
+            with open(path, "w", encoding="utf-8") as handle:
+                handle.write("\n".join(lines) + ("\n" if lines else ""))
+            self.error_label.setText(f"History export holo: {path}")
+        except OSError as exc:
+            self.error_label.setText(f"Export fail: {exc}")
+
+    # -- dictionary import / export -----------------------------------------
+    def _dictionary_lines(self) -> list:
+        return [line.strip() for line in
+                self.dictionary_edit.toPlainText().splitlines()
+                if line.strip()]
+
+    def _import_dictionary(self):
+        path, _ = QFileDialog.getOpenFileName(
+            self, "Dictionary import", "",
+            "Dictionary (*.txt *.json);;All files (*)")
+        if not path:
+            return
+        try:
+            with open(path, encoding="utf-8") as handle:
+                imported = parse_dictionary_import(handle.read())
+        except (OSError, ValueError) as exc:
+            self.error_label.setText(f"Import fail: {exc}")
+            return
+        merged = merge_dictionary(self._dictionary_lines(), imported)
+        self.dictionary_edit.setPlainText("\n".join(merged))
+        self.error_label.setText(
+            f"{len(imported)}-ta word import holo. Save settings press koro.")
+
+    def _export_dictionary(self):
+        path, _ = QFileDialog.getSaveFileName(
+            self, "Dictionary export", "jk-voice-dictionary.txt",
+            "Text file (*.txt);;JSON file (*.json)")
+        if not path:
+            return
+        fmt = "json" if path.lower().endswith(".json") else "txt"
+        try:
+            with open(path, "w", encoding="utf-8") as handle:
+                handle.write(format_dictionary_export(
+                    self._dictionary_lines(), fmt))
+            self.error_label.setText(f"Dictionary export holo: {path}")
+        except OSError as exc:
+            self.error_label.setText(f"Export fail: {exc}")
+
+    # -- mic test -------------------------------------------------------------
+    def _toggle_mic_test(self):
+        if self._mic_recorder is not None:
+            self._stop_mic_test()
+            return
+        recorder = MicRecorder(
+            device_name=self.mic_combo.currentData() or "",
+            collect=False)
+        try:
+            recorder.start()
+        except Exception as exc:
+            self.mic_test_label.setText(f"Mic khula jay nai: {exc}")
+            return
+        self._mic_recorder = recorder
+        self._mic_ticks = 0
+        self.mic_test_button.setText("Mic test bondho koro")
+        self.mic_test_label.setText("Bolo... bar norle mic thik ache.")
+        self._mic_timer.start()
+
+    def _mic_test_tick(self):
+        if self._mic_recorder is None:
+            self._mic_timer.stop()
+            return
+        self._mic_ticks += 1
+        # recorder.level is already gated 0..1 by the audio callback.
+        self.mic_level.setValue(int(self._mic_recorder.level * 100))
+        if self._mic_ticks >= 200:  # 10 seconds, then auto-stop
+            self._stop_mic_test()
+            self.mic_test_label.setText(
+                "Mic test sesh. Bar norle mic thik ache.")
+
+    def _stop_mic_test(self):
+        self._mic_timer.stop()
+        if self._mic_recorder is not None:
+            self._mic_recorder.stop()
+            self._mic_recorder = None
+        if hasattr(self, "mic_test_button"):
+            self.mic_test_button.setText("Mic test koro")
+        if hasattr(self, "mic_level"):
+            self.mic_level.setValue(0)
 
     def _clear_history(self):
         self.store.clear_history()
         self.refresh_history()
 
     def _save(self):
+        self._stop_mic_test()
         hotkey = self.hotkey_edit.text().strip().lower()
         language_hotkey = self.language_hotkey_edit.text().strip().lower()
         try:
-            parse_hotkey(hotkey)
-            parse_hotkey(language_hotkey)
+            validate_hotkey_pair(hotkey, language_hotkey)
         except ValueError as exc:
             self.error_label.setText(f"Hotkey thik nai: {exc}")
-            return
-        if hotkey == language_hotkey:
-            self.error_label.setText("Dui hotkey ek hote parbe na.")
             return
         self.error_label.setText("")
         s = self.store.settings
@@ -474,6 +641,7 @@ class SettingsWindow(QWidget):
         s.dual_model = self.dual_model_check.isChecked()
         s.autostart = self.autostart_check.isChecked()
         s.start_minimized = self.minimized_check.isChecked()
+        s.update_check = self.update_check.isChecked()
         s.dictionary = [line.strip() for line in
                         self.dictionary_edit.toPlainText().splitlines()
                         if line.strip()]
@@ -484,9 +652,11 @@ class SettingsWindow(QWidget):
         return format_hotkey(self.store.settings.hotkey)
 
     def show_page(self, index: int):
+        self._stop_mic_test()
         self.nav.setCurrentRow(index)
 
     def closeEvent(self, event):
+        self._stop_mic_test()
         # Closing the window hides to tray; app keeps running.
         event.ignore()
         self.hide()

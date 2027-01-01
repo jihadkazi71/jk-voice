@@ -1,6 +1,6 @@
 # JK Voice
 
-Version 1.0.2
+Version 1.0.3
 
 Bangla + English voice dictation, Wispr Flow style, kintu **100% local**.
 Telegram TinyASR engine diye chole. Kono cloud nai, kono API key nai,
@@ -76,7 +76,15 @@ History, About.
 - Dictionary: brand name (JK Voice, Rainfall Media, Scalventure) proti
   line-e ekta. Bangla uchcharon theke English chaile: `মিটিং = meeting`
   evabe lekho.
-- History page-e shesh 50-ta dictation, Copy button-e copy.
+- History page-e shesh 50-ta dictation, search, Copy, single Delete,
+  ar .txt export.
+- Dictionary .txt / .json import-export.
+- General page-e mic test button: live level bar-e mic thik ache kina
+  dekha jay.
+- Notun version ashle notification (Settings > General-e off kora jay):
+  dine ekbar GitHub Releases check hoy, shudhu janay, nije install kore
+  na. Offline thakle chupchap skip.
+- Ekta dictation sorbochcho 10 minute, tarpor auto stop + paste.
 
 Settings thake `%APPDATA%\JKVoice\settings.json`-e, history o sekhanei.
 Log: `%APPDATA%\JKVoice\jk-voice.log`.
@@ -138,8 +146,11 @@ Log: `%APPDATA%\JKVoice\jk-voice.log`.
 ## Privacy
 
 JK Voice is 100% local. Voice, text and settings never leave your computer.
-The only network use is the one-time download of the open source TinyASR
-Bangla and English models on first run. No account, no telemetry, no ads.
+Network use: the one-time download of the open source TinyASR Bangla and
+English models on first run, plus an optional once-a-day check of the
+public GitHub Releases page to notify about a new version (Settings >
+General, can be turned off; nothing about you is sent). No account, no
+telemetry, no ads.
 
 ## Code signing policy
 

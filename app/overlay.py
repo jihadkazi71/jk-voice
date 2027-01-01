@@ -67,6 +67,9 @@ class Pill(QWidget):
         )
         self.setAttribute(Qt.WA_TranslucentBackground)
         self.setAttribute(Qt.WA_ShowWithoutActivating)
+        # Click-through: the pill never eats a click meant for the app
+        # underneath it.
+        self.setAttribute(Qt.WA_TransparentForMouseEvents)
         self.setFocusPolicy(Qt.NoFocus)
         self._state = "info"
         self._pulse_on = True
@@ -127,7 +130,21 @@ class Pill(QWidget):
         self._fade_out_anim.finished.connect(self._on_fade_out_finished)
         self._hiding = False
         self._record_started = None
+        # Info/error notices that arrive mid-recording queue here and
+        # show after the recording pill finishes, instead of killing
+        # the recording indicator.
+        self._pending: deque = deque(maxlen=3)
         self.hide()
+
+    RECORDING_STATES = ("recording", "warning", "capture_error", "loading")
+
+    @property
+    def state(self) -> str:
+        return self._state
+
+    @property
+    def is_recording_state(self) -> bool:
+        return self._state in self.RECORDING_STATES
 
     # -- painting ---------------------------------------------------------
     def paintEvent(self, event):
@@ -179,9 +196,15 @@ class Pill(QWidget):
         log.info("pill show state=%s", self._state)
 
     def _fade_out(self):
-        if self._state in ("recording", "warning", "capture_error",
-                           "loading"):
+        if self._state in self.RECORDING_STATES:
             log.info("pill hide blocked while %s", self._state)
+            return
+        if self._pending:
+            kind, message, language = self._pending.popleft()
+            if kind == "error":
+                self.show_error(message, force=True)
+            else:
+                self.show_info(message, language, force=True)
             return
         self._pulse.stop()
         self._hiding = True
@@ -193,8 +216,7 @@ class Pill(QWidget):
 
     def _on_fade_out_finished(self):
         # Only hide for a fade-out we started, never after a fade-in.
-        if self._hiding and self._state not in (
-                "recording", "warning", "capture_error", "loading"):
+        if self._hiding and self._state not in self.RECORDING_STATES:
             log.info("pill hide state=%s", self._state)
             self.hide()
         self._hiding = False
@@ -249,15 +271,28 @@ class Pill(QWidget):
     def set_partial(self, text: str):
         if text:
             shown = text if len(text) <= 96 else "…" + text[-95:]
+            if shown == self.text.text():
+                return
+            center_x = self.x() + self.width() // 2
+            bottom = self.y() + self.height()
             self.text.setText(shown)
-            self._place()
+            # Resize around the same center/bottom. Full placement
+            # (screen lookup) happens only when the pill is shown,
+            # not on every partial transcript update.
+            self.adjustSize()
+            self.move(center_x - self.width() // 2,
+                      bottom - self.height())
 
     def push_level(self, level: float):
         self.wave.push_level(level)
 
     def show_loading(self, language: str):
-        """Model loading: pill stays visible, never silent/invisible."""
+        """Model loading: pill stays visible, never silent/invisible.
+        The elapsed timer runs from recording start, loading included."""
         self._state = "loading"
+        if self._record_started is None:
+            self._record_started = time.monotonic()
+        self.timer_label.show()
         self.set_language(language)
         self._set_dot("●", theme.ORANGE_LIGHT, 16)
         self.wave.show()
@@ -269,9 +304,10 @@ class Pill(QWidget):
 
     def show_warning(self, language: str):
         """Frames arriving but silence: amber, stays while recording."""
-        if self._state == "warning":
+        if self._state == "warning" and self.isVisible():
             return
         self._state = "warning"
+        self.timer_label.show()
         self.set_language(language)
         self._set_dot("!", theme.AMBER, 16)
         self.wave.show()
@@ -284,9 +320,10 @@ class Pill(QWidget):
 
     def show_capture_error(self, language: str):
         """No mic frames / stream error: red, stays visible while held."""
-        if self._state == "capture_error":
+        if self._state == "capture_error" and self.isVisible():
             return
         self._state = "capture_error"
+        self.timer_label.show()
         self.set_language(language)
         self._set_dot("!", theme.RED, 17)
         self.wave.show()
@@ -300,6 +337,9 @@ class Pill(QWidget):
     def back_to_recording(self, language: str):
         """Warning/error cleared by real voice: normal recording pill."""
         self._state = "recording"
+        if self._record_started is None:
+            self._record_started = time.monotonic()
+        self.timer_label.show()
         self.set_language(language)
         self._set_dot("●", theme.ORANGE_LIGHT)
         self.wave.show()
@@ -310,8 +350,7 @@ class Pill(QWidget):
         self._show()
 
     def schedule_hide(self, delay_ms: int = 3000, force: bool = False):
-        if not force and self._state in (
-                "recording", "warning", "capture_error", "loading"):
+        if not force and self._state in self.RECORDING_STATES:
             log.info("pill schedule_hide ignored while %s", self._state)
             return
         if force:
@@ -349,7 +388,12 @@ class Pill(QWidget):
         self._show()
         self._hide_timer.start(1900)
 
-    def show_error(self, message: str):
+    def show_error(self, message: str, force: bool = False):
+        if self.is_recording_state and not force:
+            # Never kill the recording indicator for a side notice.
+            self._pending.append(("error", message, "bn"))
+            log.info("pill error queued while %s", self._state)
+            return
         self._state = "error"
         self._record_started = None
         self.timer_label.hide()
@@ -363,7 +407,20 @@ class Pill(QWidget):
         self._show()
         self._hide_timer.start(4400)
 
-    def show_info(self, message: str, language: str = "bn"):
+    def show_language(self, language: str):
+        """Language switch mid-recording updates the badge only."""
+        self.set_language(language)
+        if not self.is_recording_state:
+            self.show_info(
+                "বাংলা mode" if language == "bn" else "English mode",
+                language, force=True)
+
+    def show_info(self, message: str, language: str = "bn",
+                  force: bool = False):
+        if self.is_recording_state and not force:
+            self._pending.append(("info", message, language))
+            log.info("pill info queued while %s", self._state)
+            return
         self._state = "info"
         self._record_started = None
         self.timer_label.hide()
@@ -382,6 +439,7 @@ class Pill(QWidget):
             "background: transparent;")
 
     def hide_pill(self):
+        self._pending.clear()
         self._pulse.stop()
         self._hide_timer.stop()
         self._record_started = None

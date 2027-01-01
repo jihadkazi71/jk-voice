@@ -42,7 +42,7 @@ def run_selftest() -> int:
 
         from app import APP_NAME, __version__
         assert APP_NAME == "JK Voice", APP_NAME
-        assert __version__ == "1.0.2", __version__
+        assert __version__ == "1.0.3", __version__
 
     def assets():
         from app.assets import asset_path
@@ -95,14 +95,37 @@ def run_selftest() -> int:
         assert machine.release(now=0.2) is None
         assert machine.press(now=1.0) == "stop"
 
+    def v103_logic():
+        from datetime import date
+
+        from app.capture_health import CaptureHealth
+        from app.hotkeys import validate_hotkey, validate_hotkey_pair
+        from app.update_check import is_newer, should_check
+
+        assert is_newer("v1.0.4", "1.0.3") and not is_newer("1.0.3", "1.0.3")
+        assert should_check("", date(2027, 1, 2))
+        assert not should_check("2027-01-02", date(2027, 1, 2))
+        health = CaptureHealth(0.0)
+        health.frame(0.1, rms=0.05)
+        assert health.state(2.0) == "ok"
+        assert health.state(2.2) == "error"  # frame stall over 2s
+        for bad in ("a", "ctrl", "windows", "ctrl+ctrl"):
+            try:
+                validate_hotkey(bad)
+                raise AssertionError(bad)
+            except ValueError:
+                pass
+        validate_hotkey_pair("ctrl+windows", "ctrl+shift+l")
+
     for name, fn in (("imports", imports), ("assets", assets),
                      ("config", config), ("codeswitch", codeswitch),
-                     ("cleanup", cleanup), ("hotkeys", hotkeys)):
+                     ("cleanup", cleanup), ("hotkeys", hotkeys),
+                     ("v103_logic", v103_logic)):
         check(name, fn)
 
     failed = [name for name, ok, _ in checks if not ok]
     if failed:
         print(f"SELFTEST FAIL: {', '.join(failed)}")
         return 1
-    print("SELFTEST OK: JK Voice 1.0.2")
+    print("SELFTEST OK: JK Voice 1.0.3")
     return 0

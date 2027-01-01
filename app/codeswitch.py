@@ -10,8 +10,9 @@ of the sentence stays Bangla:
 Layer 1: curated transliteration dictionary + Bangla suffix splitting.
 Layer 2: dual-model check. The en model re-listens to the same audio;
 an English word is accepted only when it overlaps the Bangla token in
-time AND (it is a known English word OR it phonetically matches the
-Bangla token). Real Bangla words are protected by a stop list.
+time AND it is a known English word AND it phonetically matches the
+Bangla token. Real Bangla words are protected by a stop list, and a
+Bangla suffix on the token is preserved (স্প্রেডশিটটা -> spreadsheet-টা).
 """
 from __future__ import annotations
 
@@ -30,6 +31,7 @@ TRANSLITERATION = {
     "ভিডিও": "video", "ভিডিওস": "videos",
     "চ্যানেল": "channel",
     "আপলোড": "upload", "আপলোডেড": "uploaded",
+    "আপলোডিং": "uploading", "ডাউনলোডিং": "downloading",
     "ডাউনলোড": "download",
     "ওয়েবসাইট": "website", "ওয়েব সাইট": "website", "সাইট": "site",
     "ফেসবুক": "Facebook", "ইউটিউব": "YouTube", "ইনস্টাগ্রাম": "Instagram",
@@ -72,9 +74,10 @@ TRANSLITERATION = {
     "টেক্সট": "text", "ল্যাঙ্গুয়েজ": "language", "ইংলিশ": "English",
     "উইস্পার ফ্লো": "Wispr Flow", "উইস্পার": "Wispr",
     "টাইনিএএসআর": "TinyASR", "টাইনি এএসআর": "TinyASR",
-    "কাটা": "Kata", "জে কে ভয়েস": "JK Voice",
+    "জে কে ভয়েস": "JK Voice",
     "জেকে ভয়েস": "JK Voice", "রেইনফল মিডিয়া": "Rainfall Media",
-    "রেইনফল": "Rainfall", "স্কালভেঞ্চার": "Scalventure",
+    "ইসলামিক লাইফ বাংলা": "Islamic Life Bangla",
+    "স্কালভেঞ্চার": "Scalventure",
     "স্কেলভেঞ্চার": "Scalventure", "এমিপালস": "EmiPulse",
     "ক্যাপভেঞ্চার": "CapVenture", "জমজম": "Zam Zam",
     "কন্ট্রোল": "control", "ক্লিক": "click", "বাটন": "button",
@@ -186,6 +189,13 @@ TRANSLITERATION = {
     "সিভি": "CV", "রিজিউমে": "resume", "ইন্টারভিউ": "interview",
     "জব": "job", "ক্যারিয়ার": "career", "স্কিল": "skill",
     "এক্সপেরিয়েন্স": "experience", "নলেজ": "knowledge",
+    "কলেজ": "college", "রেস্টুরেন্ট": "restaurant",
+    "এআই": "AI", "এসইও": "SEO", "পিক্সেল": "pixel",
+    "ক্যালকুলেটর": "calculator", "স্প্রেডশিট": "spreadsheet",
+    "প্ল্যাটফর্ম": "platform", "কীবোর্ড": "keyboard",
+    "মানডে": "Monday", "টিউজডে": "Tuesday", "ওয়েডনেসডে": "Wednesday",
+    "থার্সডে": "Thursday", "ফ্রাইডে": "Friday", "স্যাটারডে": "Saturday",
+    "সানডে": "Sunday",
 }
 
 # Remove identity entries accidentally included (Bangla stays Bangla).
@@ -202,6 +212,76 @@ KNOWN_ENGLISH = {v.lower() for v in TRANSLITERATION.values()} | {
     "monday", "tuesday", "wednesday", "thursday", "friday", "saturday",
     "sunday", "january", "february", "march", "april", "may", "june",
     "july", "august", "september", "october", "november", "december",
+    # Common work/tech vocabulary the en model may legitimately hear.
+    "spreadsheet", "worksheet", "calculator", "printer",
+    "keyboard", "platform", "monitor", "scanner", "notebook",
+    "uploading", "downloading", "college", "restaurant", "pixel",
+    "website", "facebook", "youtube", "whatsapp", "google", "meta",
+    "dhaka", "bangladesh", "dubai", "channel", "video", "meeting",
+    "client", "project", "report", "budget", "campaign", "marketing",
+    "content", "script", "thumbnail", "title", "comment", "share",
+    "like", "subscribe", "payment", "account", "password", "email",
+    "message", "profile", "page", "post", "story", "reel", "live",
+    "online", "software", "app", "computer", "laptop", "mobile",
+    "phone", "internet", "data", "file", "folder", "drive", "link",
+    "copy", "paste", "edit", "editing", "design", "logo", "brand",
+    "business", "agency", "service", "offer", "price", "discount",
+    "delivery", "order", "customer", "product", "shop", "market",
+    "sales", "profit", "cost", "team", "office", "time", "plan",
+    "idea", "problem", "solution", "system", "process", "quality",
+    "premium", "final", "ready", "check", "test", "update", "version",
+    "settings", "hotkey", "screen", "camera", "audio", "voice",
+    "text", "language", "english", "control", "click", "button",
+    "indicator", "capture", "instruction", "example", "install",
+    "setup", "icon", "popup", "error", "warning", "cancel", "just",
+    "proper", "question", "mark", "use", "sentence", "skill",
+    "transcript", "option", "tool", "model", "accuracy", "feature",
+    "user", "admin", "dashboard", "analytics", "view", "views",
+    "retention", "hook", "viral", "growth", "keyword", "blog",
+    "article", "dollar", "record", "recording", "mic", "sound",
+    "music", "background", "caption", "subtitle", "shorts", "creator",
+    "follower", "follow", "notification", "search", "conversion",
+    "lead", "leads", "checkout", "cart", "coupon", "stock", "invoice",
+    "bill", "receipt", "quotation", "contract", "deadline",
+    "schedule", "reminder", "note", "document", "presentation",
+    "slide", "developer", "development", "code", "coding", "program",
+    "server", "domain", "hosting", "plugin", "theme", "template",
+    "database", "backup", "security", "login", "logout",
+    "verification", "network", "charger", "battery", "display",
+    "print", "scan", "photo", "image", "graphics", "animation",
+    "color", "font", "size", "style", "layout", "header", "footer",
+    "menu", "banner", "poster", "card", "brochure", "impressions",
+    "clicks", "reach", "engagement", "boost", "promotion", "sponsor",
+    "algorithm", "trend", "trending", "community", "group", "member",
+    "portal", "registration", "form", "submit", "confirm", "delete",
+    "save", "open", "close", "start", "stop", "pause", "play",
+    "next", "previous", "back", "home", "privacy", "policy", "terms",
+    "review", "rating", "feedback", "support", "help", "guide",
+    "tutorial", "course", "class", "training", "workshop", "seminar",
+    "webinar", "event", "ticket", "booking", "hotel", "flight",
+    "visa", "passport", "travel", "tour", "company", "manager",
+    "management", "director", "founder", "partner", "investor",
+    "investment", "loan", "bank", "salary", "bonus", "commission",
+    "tax", "audit", "accounting", "finance", "expense", "production",
+    "shooting", "location", "studio", "editor", "designer",
+    "freelancer", "remote", "hybrid", "intern", "interview", "job",
+    "career", "experience", "knowledge", "work", "works", "working",
+    "send", "sent", "receive", "received", "call", "called", "talk",
+    "speak", "write", "read", "make", "made", "take", "give", "get",
+    "got", "see", "look", "watch", "listen", "think", "know", "want",
+    "need", "like", "love", "try", "use", "used", "using", "start",
+    "started", "finish", "finished", "change", "changed", "add",
+    "added", "remove", "removed", "create", "created", "build",
+    "built", "fix", "fixed", "show", "shown", "tell", "told", "ask",
+    "asked", "answer", "help", "helped", "learn", "teach", "study",
+    "play", "played", "run", "running", "move", "moved", "live",
+    "living", "feel", "felt", "leave", "left", "bring", "brought",
+    "happen", "happened", "write", "written", "provide", "sit",
+    "stand", "lose", "lost", "pay", "paid", "meet", "met", "continue",
+    "set", "learn", "change", "lead", "understand", "speak", "read",
+    "allow", "add", "spend", "grow", "open", "walk", "win", "offer",
+    "remember", "consider", "appear", "buy", "wait", "serve", "die",
+    "send", "build", "stay", "fall", "cut", "reach", "kill", "remain",
 }
 
 # Real Bangla words the en model must never replace.
@@ -217,6 +297,25 @@ BANGLA_PROTECTED = {
     "যাব", "যাবো", "আসব", "আসবো", "দিব", "দিবো", "নিব", "নিবো",
     "চাই", "লাগবে", "পারব", "পারবো", "হচ্ছে", "করছি", "বলছি",
     "ধন্যবাদ", "আসসালামু", "আলাইকুম", "ইনশাআল্লাহ", "আলহামদুলিল্লাহ",
+    # Everyday Bangla nouns/places: never English replacements.
+    "বাজার", "হাসপাতাল", "সময়", "ঢাকা", "বাংলাদেশ", "বাড়ি", "ঘর",
+    "খাবার", "পানি", "রাস্তা", "শহর", "গ্রাম", "বই", "কলম", "ছেলে",
+    "মেয়ে", "বন্ধু", "পরিবার", "মা", "বাবা", "ভাই", "বোন", "সকাল",
+    "দুপুর", "বিকাল", "সন্ধ্যা", "সপ্তাহ", "মাস", "বছর", "দাম", "খরচ",
+    "আয়", "লাভ", "ক্ষতি", "দোকান", "হাট", "মসজিদ", "মাদ্রাসা",
+    "বিশ্ববিদ্যালয়", "স্কুল", "দুবাই", "রাজশাহী", "চট্টগ্রাম",
+    "সোমবার", "মঙ্গলবার", "বুধবার", "বৃহস্পতিবার", "শুক্রবার",
+    "শনিবার", "রবিবার", "জানুয়ারি", "ফেব্রুয়ারি", "মার্চ", "এপ্রিল",
+    "জুন", "জুলাই", "আগস্ট", "সেপ্টেম্বর", "অক্টোবর", "নভেম্বর",
+    "ডিসেম্বর", "মাছ", "ভাত", "ডাল", "গরু", "ছাগল", "মুরগি",
+    "আম", "কাঁঠাল", "কলা", "চা", "কফি", "দুধ", "চিনি", "লবণ",
+    "কাপড়", "জামা", "জুতা", "টুপি", "চশমা", "ঘড়ি", "চাবি",
+    "দরজা", "জানালা", "টেবিল", "চেয়ার", "খাট", "বিছানা",
+    "আকাশ", "বাতাস", "বৃষ্টি", "রোদ", "মেঘ", "নদী", "সাগর",
+    "পাহাড়", "গাছ", "ফুল", "পাতা", "মাটি", "আগুন", "আলো",
+    "অন্ধকার", "শব্দ", "গান", "কবিতা", "গল্প", "ছবি", "খেলা",
+    "পড়া", "লেখা", "শেখা", "জানা", "বোঝা", "দেখা", "শোনা",
+    "কাটা", "রেইনফল", "দাড়ি", "দাঁড়ি", "মানে", "আসলে",
 }
 
 # Suffixes that join with a hyphen after an English word: meeting-এ
@@ -225,12 +324,16 @@ BANGLA_PROTECTED = {
 # মিটিংয়ের -> meeting-এর, মিটিংয়েতে -> meeting-এতে, ভিডিওয়ো -> video-ও.
 HYPHEN_SUFFIX_MAP = {
     "গুলোকে": "গুলোকে", "গুলোর": "গুলোর", "গুলোতে": "গুলোতে",
-    "গুলাতে": "গুলাতে", "গুলোয়": "গুলোয়", "গুলায়": "গুলায়", "গুলো": "গুলো", "গুলা": "গুলা",
-    "টাকে": "টাকে", "টার": "টার", "টা": "টা",
+    "গুলাতে": "গুলাতে", "গুলোয়": "গুলোয়", "গুলায়": "গুলায়",
+    "গুলো": "গুলো", "গুলা": "গুলা",
+    "টাতে": "টাতে", "টাকে": "টাকে", "টায়": "টায়", "টারও": "টারও",
+    "টার": "টার", "টা": "টা",
     "টিকে": "টিকে", "টির": "টির", "টি": "টি",
+    "দেরকে": "দেরকে", "দের": "দের",
+    "রাকে": "রাকে", "রার": "রার", "রা": "রা",
     "য়েতে": "এতে", "য়েরও": "এরও", "য়েও": "এও", "য়েই": "এই",
     "য়ের": "এর", "য়ে": "এ", "য়ো": "ও", "য়ও": "ও",
-    "এর": "এর", "ের": "এর",
+    "এর": "এর", "ের": "এর", "র": "র",
     "কে": "কে", "তে": "তে", "এ": "এ", "ে": "এ", "ও": "ও", "ই": "ই",
 }
 HYPHEN_SUFFIXES = sorted(HYPHEN_SUFFIX_MAP, key=len, reverse=True)
@@ -280,6 +383,22 @@ def _replace_token(token: str, table: dict) -> str:
     return token
 
 
+# কাটা is the Kata platform only next to brand nouns; মাছ কাটা (cut
+# fish) and রেইনফল alone (weather) stay Bangla. রেইনফল মিডিয়া is in
+# the table as a phrase.
+_KATA_CONTEXT = ("প্ল্যাটফর্ম", "অ্যাপ", "রিল", "টুল", "সফটওয়্যার",
+                 "ভিডিও", "platform", "app", "reel")
+
+
+def _apply_kata_context(text: str) -> str:
+    ctx = "|".join(_KATA_CONTEXT)
+    text = re.sub(r"(?<![\w\u0980-\u09FF])কাটা(?=\s+(?:" + ctx + r"))",
+                  "Kata", text)
+    text = re.sub(r"((?:" + ctx + r")\s+)কাটা(?![\w\u0980-\u09FF])",
+                  r"\1Kata", text)
+    return text
+
+
 def apply_dictionary(text: str, user_pairs: dict | None = None) -> str:
     """Layer 1: transliteration dictionary with suffix handling."""
     if not text:
@@ -287,9 +406,28 @@ def apply_dictionary(text: str, user_pairs: dict | None = None) -> str:
     table = dict(TRANSLITERATION)
     if user_pairs:
         table.update(user_pairs)
-    # Multi-word entries first (ওয়েব সাইট, রেইনফল মিডিয়া).
-    for phrase in sorted((k for k in table if " " in k), key=len, reverse=True):
-        text = text.replace(phrase, table[phrase])
+    text = _apply_kata_context(text)
+    # Multi-word entries first (ওয়েব সাইট, রেইনফল মিডিয়া), keeping a
+    # Bangla suffix glued with a hyphen: রেইনফল মিডিয়ার ->
+    # Rainfall Media-র, ওয়েব সাইটটা -> website-টা,
+    # গুগল অ্যাডসে -> Google Ads-এ, জে কে ভয়েসটা -> JK Voice-টা.
+    suffix_alt = "|".join(
+        re.escape(x) for x in sorted(HYPHEN_SUFFIX_MAP, key=len,
+                                     reverse=True))
+    for phrase in sorted((k for k in table if " " in k),
+                         key=len, reverse=True):
+        pattern = re.compile(
+            r"(?<![\w\u0980-\u09FF])" + re.escape(phrase)
+            + r"(" + suffix_alt + r")?(?![\w\u0980-\u09FF])")
+
+        def _repl(m, phrase=phrase):
+            suffix = m.group(1)
+            if suffix:
+                return (f"{table[phrase]}-"
+                        f"{HYPHEN_SUFFIX_MAP[suffix]}")
+            return table[phrase]
+
+        text = pattern.sub(_repl, text)
     return " ".join(_replace_token(tok, table) for tok in text.split(" "))
 
 
@@ -331,14 +469,24 @@ def phonetic_match(bn_word: str, en_word: str) -> bool:
     return difflib.SequenceMatcher(None, phon, en).ratio() >= 0.62
 
 
+def _split_suffix(core: str):
+    """(root, display_suffix) for a Bangla token, suffix may be ''."""
+    for suffix in HYPHEN_SUFFIXES:
+        if core.endswith(suffix) and len(core) > len(suffix):
+            return core[: -len(suffix)], HYPHEN_SUFFIX_MAP[suffix]
+    return core, ""
+
+
 def dual_model_replace(bn_words: list, en_words: list,
                        user_pairs: dict | None = None) -> tuple:
     """Align en words onto bn tokens by time overlap.
 
     bn_words / en_words: objects or dicts with text, start, end.
     Returns (text, replacements) where replacements lists (bn, en) pairs.
-    Only tokens not already handled by the dictionary and not protected
-    Bangla words are candidates.
+    A replacement needs ALL of: time overlap, a known English word,
+    and a phonetic match with the Bangla root. Protected Bangla words
+    (বাজার, হাসপাতাল, সময়, ঢাকা...) are never replaced, and a Bangla
+    suffix survives: স্প্রেডশিটটা -> spreadsheet-টা.
     """
     def fields(w):
         if isinstance(w, dict):
@@ -356,10 +504,16 @@ def dual_model_replace(bn_words: list, en_words: list,
     for word in bn_words or []:
         text, start, end = fields(word)
         core = text.strip(_PUNCT)
-        replaced = None
         # Dictionary layer (with suffixes) wins; dual only fills gaps.
-        if (core and core not in table and core not in BANGLA_PROTECTED
-                and _replace_token(text, table) == text
+        dict_done = _replace_token(text, table)
+        if dict_done != text:
+            out_tokens.append(dict_done)
+            replacements.append((core, dict_done.strip(_PUNCT)))
+            continue
+        replaced = None
+        root, suffix = _split_suffix(core)
+        if (core and core not in BANGLA_PROTECTED
+                and root not in BANGLA_PROTECTED
                 and not re.search(r"[A-Za-z]", core)
                 and re.search(r"[\u0980-\u09FF]", core)):
             best, best_overlap = None, 0.0
@@ -369,11 +523,11 @@ def dual_model_replace(bn_words: list, en_words: list,
                     best, best_overlap = en_text, overlap
             if best and best_overlap > 0.05:
                 en_clean = best.strip(_PUNCT)
-                if _norm_en(en_clean) and (
-                    _norm_en(en_clean) in known
-                    or phonetic_match(core, en_clean)
-                ):
+                if (_norm_en(en_clean) in known
+                        and phonetic_match(root, en_clean)):
                     replaced = en_clean
+                    if suffix:
+                        replaced = f"{en_clean}-{suffix}"
         if replaced:
             lead = text[: len(text) - len(text.lstrip(_PUNCT))]
             trail = text[len(text.rstrip(_PUNCT)):]

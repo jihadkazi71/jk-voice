@@ -4,7 +4,7 @@
 ; Output: installer\output\JK-Voice-Setup.exe
 
 #define MyAppName "JK Voice"
-#define MyAppVersion "1.0.2"
+#define MyAppVersion "1.0.3"
 #define MyAppPublisher "MD Jihad Kazi"
 #define MyAppExeName "JKVoice.exe"
 
@@ -24,6 +24,7 @@ DefaultDirName={localappdata}\Programs\JK Voice
 DefaultGroupName={#MyAppName}
 DisableProgramGroupPage=yes
 PrivilegesRequired=lowest
+MinVersion=10.0
 ArchitecturesAllowed=x64compatible
 ArchitecturesInstallIn64BitMode=x64compatible
 OutputDir=output
@@ -44,7 +45,7 @@ Name: "english"; MessagesFile: "compiler:Default.isl"
 
 [Tasks]
 Name: "desktopicon"; Description: "Desktop-e shortcut banabe"; GroupDescription: "Shortcut:"
-Name: "autostart"; Description: "Windows start hole JK Voice auto chalu hobe"; GroupDescription: "Startup:"
+Name: "autostart"; Description: "Windows start hole JK Voice auto chalu hobe"; GroupDescription: "Startup:"; Flags: unchecked
 
 [Files]
 Source: "..\dist\JKVoice\*"; DestDir: "{app}"; Flags: ignoreversion recursesubdirs createallsubdirs
@@ -66,3 +67,13 @@ Filename: "{app}\{#MyAppExeName}"; Description: "JK Voice ekhon chalu koro"; Fla
 ; Settings and history in %APPDATA%\JKVoice are kept on purpose,
 ; so reinstalling restores the same setup.
 Type: files; Name: "{app}\*.log"
+
+[Code]
+// Always remove the autostart Run value on uninstall, even if the
+// value was created later from inside the app (not by this installer).
+procedure CurUninstallStepChanged(CurUninstallStep: TUninstallStep);
+begin
+  if CurUninstallStep = usUninstall then
+    RegDeleteValue(HKCU,
+      'Software\Microsoft\Windows\CurrentVersion\Run', 'JKVoice');
+end;

@@ -24,7 +24,8 @@ from .hotkeys import GlobalHotkeys, TapHoldMachine, format_hotkey
 from .overlay import Pill
 from .corrections import DOMAIN_CONTEXT_TERMS
 from .platform_utils import (Paster, get_autostart, make_tray_icon,
-                             play_beep, set_autostart)
+                             play_beep, repair_autostart)
+from .update_check import fetch_latest, is_newer, should_check
 from .settings_window import SettingsWindow
 from .welcome import WelcomeWindow
 
@@ -32,14 +33,25 @@ log = logging.getLogger(__name__)
 
 
 def setup_logging() -> None:
-    path = app_data_dir() / "jk-voice.log"
-    handler = RotatingFileHandler(path, maxBytes=512_000, backupCount=2,
-                                  encoding="utf-8")
+    """File log when possible; a locked/unwritable log folder must
+    never stop the app from starting."""
+    handlers = [logging.StreamHandler()]
+    try:
+        path = app_data_dir() / "jk-voice.log"
+        handlers.insert(0, RotatingFileHandler(
+            path, maxBytes=512_000, backupCount=2, encoding="utf-8"))
+    except Exception:
+        pass
     logging.basicConfig(
         level=logging.INFO,
         format="%(asctime)s %(levelname)s %(name)s: %(message)s",
-        handlers=[handler, logging.StreamHandler()],
+        handlers=handlers,
     )
+
+
+_TICK = object()  # queue timeout sentinel (chunks are ndarrays)
+MAX_RECORD_SECONDS = 600        # 10 minute auto-stop
+PROCESSING_WATCHDOG_MS = 300_000  # wedged session reset after 5 min
 
 
 class Bridge(QObject):
@@ -51,25 +63,36 @@ class Bridge(QObject):
     partial = Signal(str)
     level = Signal(float)
     session_done = Signal(dict)
-    session_error = Signal(str)
+    session_error = Signal(dict)
     model_ready = Signal(str, object)
     capture_state = Signal(str)
+    update_available = Signal(str, str)
 
 
 class Session(threading.Thread):
-    """One dictation: mic chunks -> TinyASR stream -> final text."""
+    """One dictation: mic chunks -> TinyASR stream -> final text.
 
-    def __init__(self, app: "JKVoiceApp", language: str):
+    The whole run is wrapped: the mic is always stopped (finally),
+    and exactly one of session_done / session_error is always
+    emitted, even if cleanup or the final pass throws after
+    streaming. A wedged processing flag is impossible from here;
+    the app watchdog covers a thread that never returns at all.
+    """
+
+    def __init__(self, app: "JKVoiceApp", language: str, session_id: int):
         super().__init__(daemon=True, name="dictation-session")
         self.app = app
         self.language = language
+        self.session_id = session_id
         self.started_at = time.monotonic()
         self.health = CaptureHealth(self.started_at)
         self._health_state = "ok"
+        self._emitted = False
         self.recorder = MicRecorder(
             device_name=app.store.settings.mic_device,
             on_level=lambda lv: app.bridge.level.emit(lv),
             on_frame=self._on_frame,
+            on_error=self._on_callback_error,
         )
 
     def _on_frame(self, rms: float):
@@ -80,41 +103,71 @@ class Session(threading.Thread):
             self._health_state = state
             self.app.bridge.capture_state.emit(state)
 
+    def _on_callback_error(self, exc: Exception):
+        self.health.callback_error()
+        self._health_state = "error"
+        self.app.bridge.capture_state.emit("error")
+
     def stop(self) -> None:
         self.recorder.stop()
 
+    def _emit_error(self, message: str) -> None:
+        if not self._emitted:
+            self._emitted = True
+            self.app.bridge.session_error.emit(
+                {"message": message, "id": self.session_id})
+
+    def _emit_done(self, result: dict) -> None:
+        if not self._emitted:
+            self._emitted = True
+            result["id"] = self.session_id
+            self.app.bridge.session_done.emit(result)
+
     def run(self) -> None:
+        try:
+            self._run()
+        except MicError as exc:
+            self.health.stream_error()
+            self.app.bridge.capture_state.emit("error")
+            self._emit_error(str(exc))
+        except Exception as exc:
+            log.exception("session fail")
+            self._emit_error(f"Dictation fail: {exc}")
+        finally:
+            # Mic closes on every path: success, engine error, crash.
+            self.recorder.stop()
+            if not self._emitted:
+                self._emit_error("Dictation fail: unknown error")
+
+    def _run(self) -> None:
         app = self.app
         settings = app.store.settings
         context = ", ".join(
             [w.split("=")[-1].strip() for w in settings.dictionary]
             + DOMAIN_CONTEXT_TERMS) or None
-        try:
-            self.recorder.start()
-        except MicError as exc:
-            self.health.stream_error()
-            app.bridge.capture_state.emit("error")
-            app.bridge.session_error.emit(str(exc))
-            return
+        self.recorder.start()  # MicError handled in run()
         audio_chunks = []
         committed: list = []
         display = ""
-        try:
-            stream = app.engine.open_stream(
-                self.language, context=context, beam=settings.beam)
-            while True:
-                chunk = self.recorder.chunks.get()
-                if chunk is None:
-                    break
-                audio_chunks.append(chunk)
-                committed, display = events_to_text(committed, stream.push(chunk))
-                if display:
-                    app.bridge.partial.emit(display)
-            committed, display = events_to_text(committed, stream.finish())
-        except Exception as exc:
-            log.exception("session fail")
-            app.bridge.session_error.emit(f"Dictation fail: {exc}")
-            return
+        stream = app.engine.open_stream(
+            self.language, context=context, beam=settings.beam)
+        while True:
+            try:
+                chunk = self.recorder.chunks.get(timeout=0.5)
+            except Exception:
+                chunk = _TICK
+            if chunk is None:
+                break
+            if chunk is _TICK:
+                if time.monotonic() - self.started_at >= MAX_RECORD_SECONDS:
+                    log.info("max duration reached, auto stop")
+                    self.recorder.stop()
+                continue
+            audio_chunks.append(chunk)
+            committed, display = events_to_text(committed, stream.push(chunk))
+            if display:
+                app.bridge.partial.emit(display)
+        committed, display = events_to_text(committed, stream.finish())
 
         import numpy as np
 
@@ -160,7 +213,7 @@ class Session(threading.Thread):
             dictionary=settings.dictionary,
             words=word_timings or None,
         )
-        app.bridge.session_done.emit({
+        self._emit_done({
             "text": text,
             "raw": raw_text,
             "language": self.language,
@@ -184,6 +237,10 @@ class JKVoiceApp(QObject):
         self.machine = TapHoldMachine(self.store.settings.mode)
         self.session: Session | None = None
         self.processing = False
+        self._session_seq = 0
+        self._watchdog = QTimer(self)
+        self._watchdog.setSingleShot(True)
+        self._watchdog.timeout.connect(self._on_watchdog)
         self._capture_failed = False
         self._health_timer = QTimer(self)
         self._health_timer.setInterval(200)
@@ -198,6 +255,7 @@ class JKVoiceApp(QObject):
         self.bridge.session_error.connect(self._on_session_error)
         self.bridge.model_ready.connect(self._on_model_ready)
         self.bridge.capture_state.connect(self._on_capture_state)
+        self.bridge.update_available.connect(self._on_update_available)
         self.window.settings_saved.connect(self._apply_settings)
         self.window.copy_requested.connect(
             lambda text: qt_app.clipboard().setText(text))
@@ -217,6 +275,7 @@ class JKVoiceApp(QObject):
         self.welcome = None
         if not self.store.settings.welcomed:
             QTimer.singleShot(600, self._show_welcome)
+        QTimer.singleShot(8000, self._maybe_check_update)
 
     # -- first-run welcome ----------------------------------------------------
     def _show_welcome(self):
@@ -313,7 +372,7 @@ class JKVoiceApp(QObject):
             self.machine.recording = True
             self.machine._latched = True
         ok = self._register_hotkeys(show_error=True)
-        set_autostart(s.autostart)
+        repair_autostart(s.autostart)
         self._sync_tray()
         self._preload(s.language)
         if ok:
@@ -322,24 +381,30 @@ class JKVoiceApp(QObject):
                 s.language)
 
     def _sync_autostart_from_os(self):
-        if sys.platform.startswith("win"):
-            actual = get_autostart()
-            if actual != self.store.settings.autostart:
-                self.store.settings.autostart = actual
-                self.store.save_settings()
-            self._sync_tray()
+        if not sys.platform.startswith("win"):
+            return
+        actual = get_autostart()
+        wanted = self.store.settings.autostart
+        if actual and not wanted:
+            # Registered outside the app (installer task): adopt it.
+            self.store.settings.autostart = True
+            self.store.save_settings()
+            wanted = True
+        # Verify + repair: stale path rewritten, missing entry restored.
+        repair_autostart(wanted)
+        self._sync_tray()
 
     def _toggle_autostart(self, checked: bool):
         self.store.settings.autostart = bool(checked)
         self.store.save_settings()
-        set_autostart(bool(checked))
+        repair_autostart(bool(checked))
         self._sync_tray()
 
     # -- language -------------------------------------------------------------
     def _preload(self, language: str, quiet: bool = False):
         if self.engine.is_loaded(language):
             return
-        if not quiet:
+        if not quiet and self.session is None:
             self.pill.show_info(
                 "Model load hocche (prothombar download hobe)..."
                 if language == "bn" else "Loading model (first run downloads)...",
@@ -357,7 +422,10 @@ class JKVoiceApp(QObject):
             self.welcome.set_status(
                 "Voice model ready. Hotkey press kore bolo.")
         if self.session is not None and language == self.session.language:
-            self.pill.back_to_recording(language)
+            # Only the loading state clears. A warning / capture error
+            # pill stays until real voice or stop decides otherwise.
+            if self.pill.state == "loading" and not self._capture_failed:
+                self.pill.back_to_recording(language)
         elif language == self.store.settings.language and self.session is None:
             self.pill.show_info(
                 f"Ready. {format_hotkey(self.store.settings.hotkey)} "
@@ -370,9 +438,10 @@ class JKVoiceApp(QObject):
         self.store.settings.language = language
         self.store.save_settings()
         self._sync_tray()
-        self._preload(language)
-        self.pill.show_info(
-            "বাংলা mode" if language == "bn" else "English mode", language)
+        self._preload(language, quiet=self.session is not None)
+        # Mid-recording this only swaps the badge; the recording
+        # indicator and partial text stay untouched.
+        self.pill.show_language(language)
 
     def toggle_language(self):
         self.set_language("en" if self.store.settings.language == "bn" else "bn")
@@ -386,14 +455,31 @@ class JKVoiceApp(QObject):
         if state == "error":
             self._capture_failed = True
             self.pill.show_capture_error(language)
+            if not self.processing:
+                # Mic dead (no frames / stall / callback error): end
+                # the session now instead of recording silence until
+                # the user notices. Error pill stays up 3s.
+                QTimer.singleShot(0, self._auto_stop_capture_error)
         elif state == "warning":
             self.pill.show_warning(language)
         elif state == "ok" and not self._capture_failed:
             self.pill.back_to_recording(language)
 
+    def _auto_stop_capture_error(self):
+        if self.session is not None and not self.processing:
+            self.machine.force_stop()
+            self.stop_dictation()
+
     def _check_capture_health(self):
         if self.session is None:
             self._health_timer.stop()
+            return
+        if (not self.processing
+                and time.monotonic() - self.session.started_at
+                >= MAX_RECORD_SECONDS):
+            log.info("10 minute limit, auto stop dictation")
+            self.machine.force_stop()
+            self.stop_dictation()
             return
         state = self.session.health.state(time.monotonic())
         if state != self.session._health_state:
@@ -436,7 +522,8 @@ class JKVoiceApp(QObject):
             return
         language = self.store.settings.language
         self._capture_failed = False
-        self.session = Session(self, language)
+        self._session_seq += 1
+        self.session = Session(self, language, self._session_seq)
         if not self.engine.is_loaded(language):
             self.pill.show_loading(language)
             self._preload(language, quiet=True)
@@ -464,9 +551,14 @@ class JKVoiceApp(QObject):
         else:
             self.pill.show_processing(self.session.language)
         self.session.stop()
+        self._watchdog.start(PROCESSING_WATCHDOG_MS)
         log.info("dictation stop, processing")
 
     def _on_session_done(self, result: dict):
+        if result.get("id") != self._session_seq:
+            log.info("stale session done ignored")
+            return
+        self._watchdog.stop()
         self.session = None
         self.processing = False
         self._health_timer.stop()
@@ -477,18 +569,20 @@ class JKVoiceApp(QObject):
             self.pill.schedule_hide(3000, force=True)
             return
         text = result["text"]
-        log.info("done lang=%s dur=%.1fs total=%.1fs dual=%.2fs text=%r raw=%r",
+        # Length only: dictated text never goes into the log file.
+        log.info("done lang=%s dur=%.1fs total=%.1fs dual=%.2fs chars=%d",
                  result["language"], result["duration"],
-                 result["total_seconds"], result["dual_seconds"],
-                 text, result["raw"])
+                 result["total_seconds"], result["dual_seconds"], len(text))
         if not text:
-            self.pill.show_error("Kichu shona jay nai. Abar try koro.")
+            self.pill.show_error("Kichu shona jay nai. Abar try koro.",
+                                 force=True)
             return
         try:
             how = self.paster.deliver(text, self.store.settings.paste_mode)
         except Exception as exc:
             log.exception("deliver fail")
-            self.pill.show_error(f"Paste fail: {exc}. Text history-te ache.")
+            self.pill.show_error(f"Paste fail: {exc}. Text history-te ache.",
+                                 force=True)
             how = "failed"
         self.store.add_history(text, result["language"])
         self.window.refresh_history()
@@ -497,19 +591,84 @@ class JKVoiceApp(QObject):
         elif how != "failed":
             self.pill.show_done(text, result["language"])
 
-    def _on_session_error(self, message: str):
+    def _on_session_error(self, payload: dict):
+        if payload.get("id") != self._session_seq:
+            log.info("stale session error ignored")
+            return
+        self._watchdog.stop()
         self._set_tray_recording(False)
         self.session = None
         self.processing = False
         self._health_timer.stop()
         self.machine.force_stop()
+        message = payload.get("message", "Dictation fail")
         log.error("session error: %s", message)
-        self.pill.show_error(message)
+        self.pill.show_error(message, force=True)
+
+    def _on_watchdog(self):
+        """Processing thread never returned: reset so the next hotkey
+        press works. The stale thread result is ignored by id."""
+        if not self.processing:
+            return
+        log.error("processing watchdog fired, resetting session state")
+        self._session_seq += 1  # invalidate the wedged session
+        if self.session is not None:
+            self.session.stop()
+        self.session = None
+        self.processing = False
+        self._health_timer.stop()
+        self.machine.force_stop()
+        self._set_tray_recording(False)
+        self.pill.show_error(
+            "Dictation atke geche, reset holo. Abar try koro.", force=True)
+
+    # -- update check (opt-in setting, notify only) -------------------------
+    def _maybe_check_update(self):
+        settings = self.store.settings
+        if not settings.update_check:
+            return
+        if not should_check(settings.last_update_check):
+            return
+        from datetime import date
+
+        settings.last_update_check = date.today().isoformat()
+        self.store.save_settings()
+
+        def run():
+            found = fetch_latest()  # silent on offline/failure
+            if found and is_newer(found[0], __version__):
+                self.bridge.update_available.emit(found[0], found[1])
+
+        threading.Thread(target=run, daemon=True,
+                         name="update-check").start()
+
+    def _on_update_available(self, version: str, url: str):
+        if self.store.settings.update_notified_version == version:
+            return
+        self.store.settings.update_notified_version = version
+        self.store.save_settings()
+        log.info("update available: %s", version)
+        try:
+            self.tray.showMessage(
+                APP_NAME,
+                f"JK Voice {version} esheche. GitHub Releases theke "
+                "download koro.",
+                QSystemTrayIcon.Information, 8000)
+        except Exception:
+            pass
+        self.pill.show_info(f"Notun version {version} esheche (GitHub)",
+                            self.store.settings.language)
 
     def quit(self):
         self.hotkeys.stop()
+        self._watchdog.stop()
+        self._health_timer.stop()
         if self.session is not None:
-            self.session.stop()
+            session, self.session = self.session, None
+            session.stop()
+            session.join(timeout=3.0)
+            if session.is_alive():
+                log.warning("session thread did not finish on quit")
         self.engine.close()
         self.tray.hide()
         self.qt.quit()
@@ -550,9 +709,19 @@ def main(argv: list | None = None) -> int:
     if socket.waitForConnected(300):
         log.info("already running, exiting second instance")
         return 0
+    socket.disconnectFromServer()
     server = QLocalServer()
     QLocalServer.removeServer("JKVoiceSingleInstance")
-    server.listen("JKVoiceSingleInstance")
+    if not server.listen("JKVoiceSingleInstance"):
+        # Stale socket file or a race: clear and retry once. If it
+        # still fails, run anyway (dictation matters more than the
+        # single-instance guard) but say so in the log.
+        log.warning("single-instance listen fail: %s",
+                    server.errorString())
+        QLocalServer.removeServer("JKVoiceSingleInstance")
+        if not server.listen("JKVoiceSingleInstance"):
+            log.warning("single-instance guard off: %s",
+                        server.errorString())
 
     app = JKVoiceApp(qt_app)
     server.newConnection.connect(app.show_window)

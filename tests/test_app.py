@@ -31,8 +31,11 @@ def test_filler_removed_en():
 
 
 def test_filler_removed_bn():
+    # Initial মানে is a filler; আসলে (actually) is content, kept.
     out = clean_text("মানে আমি আসলে আজকে যাব", "bn")
-    assert "মানে" not in out and "আসলে" not in out
+    assert out == "আমি আসলে আজকে যাব।"
+    assert clean_text("আসলে আমি যাব না", "bn") == "আসলে আমি যাব না।"
+    assert clean_text("এই শব্দের মানে কী", "bn") == "এই শব্দের মানে কী?"
 
 
 def test_brand_correction():
@@ -225,7 +228,7 @@ def test_jk_voice_identity_and_defaults():
     from app import APP_NAME, __version__
 
     assert APP_NAME == "JK Voice"
-    assert __version__ == "1.0.2"
+    assert __version__ == "1.0.3"
     s = Settings().validate()
     assert "JK Voice" in s.dictionary
     assert s.welcomed is False
@@ -400,6 +403,8 @@ def test_capture_health_silent_frames_warning_then_recovery():
     assert health.state(2.6) == "warning"
     health.frame(2.7, rms=0.05)            # voice returns
     assert health.state(2.7) == "ok"
+    for i in range(28, 54):                # silent frames keep arriving
+        health.frame(i * 0.1, rms=0.0001)
     assert health.state(4.0) == "ok"       # short pause, no warning
     assert health.state(5.3) == "warning"
 
@@ -499,7 +504,7 @@ def test_punctuation_gap_segmentation():
 def test_example_corpus_all_pass():
     from app.examples import EXAMPLES
 
-    assert len(EXAMPLES) >= 60
+    assert len(EXAMPLES) >= 95
     for inp, lang, expected in EXAMPLES:
         text = apply_dictionary(inp, []) if lang == "bn" else inp
         out = clean_text(text, lang)
@@ -600,3 +605,296 @@ def test_overlay_indicator_never_fades_away():
     assert pill.isVisible()
     pill.hide_pill()
     app.processEvents()
+
+
+# -- v1.0.3 pure logic --------------------------------------------------------
+def test_hotkey_validation_rejects_hijack_keys():
+    from app.hotkeys import validate_hotkey, validate_hotkey_pair
+
+    for bad in ("a", "5", ";", "space", "ctrl", "windows", "win",
+                "shift", "alt", "ctrl+ctrl", "ctrl+control",
+                "windows+win", "ctrl+banana", ""):
+        try:
+            validate_hotkey(bad)
+            raise AssertionError(bad)
+        except ValueError:
+            pass
+    assert validate_hotkey("ctrl+windows") == ["ctrl", "windows"]
+    assert validate_hotkey("f9") == ["f9"]
+    assert validate_hotkey("ctrl+shift+l") == ["ctrl", "shift", "l"]
+    validate_hotkey_pair("ctrl+windows", "ctrl+shift+l")
+    for pair in (("ctrl+windows", "ctrl+windows"),
+                 ("ctrl+windows", "ctrl+windows+l"),
+                 ("a", "ctrl+shift+l")):
+        try:
+            validate_hotkey_pair(*pair)
+            raise AssertionError(pair)
+        except ValueError:
+            pass
+
+
+def test_capture_health_frame_stall_error():
+    health = CaptureHealth(started_at=0.0)
+    health.frame(0.1, rms=0.05)
+    health.frame(0.2, rms=0.05)
+    assert health.state(1.5) == "ok"       # 1.3s since last frame
+    assert health.state(2.19) == "ok"      # just under stall limit
+    assert health.state(2.2) == "error"    # 2.0s with no frames
+    assert health.state(9.0) == "error"
+    # Callback error is an immediate error even with fresh frames.
+    health2 = CaptureHealth(started_at=0.0)
+    health2.frame(0.1, rms=0.05)
+    health2.callback_error()
+    assert health2.state(0.2) == "error"
+
+
+def test_config_validate_type_safe_and_corrupt_backup(tmp_path):
+    import json
+
+    s = Settings(language=5, mode=None, paste_mode=["x"], beam="fast",
+                 dictionary="nope", punctuation="yes", autostart=1,
+                 hotkey="a", language_hotkey="ctrl+windows").validate()
+    assert s.language == "bn" and s.mode == "smart"
+    assert s.paste_mode == "paste" and s.beam == 4
+    assert s.dictionary == ["JK Voice"]
+    assert s.punctuation is True and s.autostart is True
+    assert s.hotkey == "ctrl+windows"  # single letter rejected to default
+    assert Settings(beam=True).validate().beam == 4
+    assert Settings(beam=999).validate().beam == 32
+    assert Settings(update_check="off").validate().update_check is True
+
+    (tmp_path / "settings.json").write_text("{broken json", encoding="utf-8")
+    (tmp_path / "history.json").write_text('{"not": "a list"}',
+                                           encoding="utf-8")
+    store = Store(tmp_path)
+    assert store.settings.language == "bn" and store.history == []
+    assert (tmp_path / "settings.json.bak").is_file()
+    assert (tmp_path / "history.json.bak").is_file()
+    # Valid file with wrong-typed fields loads with defaults filled.
+    (tmp_path / "settings.json").write_text(
+        json.dumps({"language": "en", "beam": "x", "dictionary": [1, " JK "]}),
+        encoding="utf-8")
+    again = Store(tmp_path)
+    assert again.settings.language == "en" and again.settings.beam == 4
+    assert again.settings.dictionary == ["JK Voice", "JK"]
+
+
+def test_history_delete_single(tmp_path):
+    store = Store(tmp_path)
+    store.add_history("first", "bn")
+    store.add_history("second", "en")
+    assert store.delete_history(0) is True
+    assert [e["text"] for e in Store(tmp_path).history] == ["first"]
+    assert store.delete_history(5) is False
+
+
+def test_dictionary_import_export():
+    from app.config import (format_dictionary_export, merge_dictionary,
+                            parse_dictionary_import)
+
+    assert parse_dictionary_import("Alpha\nBeta\nAlpha\n") == ["Alpha", "Beta"]
+    assert parse_dictionary_import('["x", "y"]') == ["x", "y"]
+    assert parse_dictionary_import('{"dictionary": ["x"]}') == ["x"]
+    assert parse_dictionary_import("") == []
+    assert format_dictionary_export(["a", "b"]) == "a\nb\n"
+    assert parse_dictionary_import(
+        format_dictionary_export(["a", "b"], "json")) == ["a", "b"]
+    assert merge_dictionary(["a"], ["a", "b"]) == ["a", "b"]
+
+
+def test_update_version_compare_and_daily_gate():
+    from datetime import date
+
+    from app.update_check import is_newer, parse_version, should_check
+
+    assert parse_version("v1.0.3") == (1, 0, 3)
+    assert parse_version("1.0") == (1, 0, 0)
+    assert parse_version("garbage") == (0, 0, 0)
+    assert is_newer("v1.0.4", "1.0.3")
+    assert is_newer("1.1.0", "1.0.9")
+    assert not is_newer("1.0.3", "1.0.3")
+    assert not is_newer("1.0.2", "1.0.3")
+    assert should_check("", date(2027, 1, 2))
+    assert should_check("2027-01-01", date(2027, 1, 2))
+    assert not should_check("2027-01-02", date(2027, 1, 2))
+    assert should_check("not-a-date", date(2027, 1, 2))
+
+
+def test_mic_recorder_stop_before_start_and_idempotent():
+    from app.audio import MicRecorder
+
+    recorder = MicRecorder()
+    recorder.stop()          # stop before start: mic must never open
+    recorder.start()         # no-op, no sounddevice needed
+    recorder.stop()          # idempotent, still one marker
+    assert recorder.chunks.get_nowait() is None
+    assert recorder.chunks.empty()
+    assert recorder.stopped
+
+
+def test_autostart_command_ok(tmp_path):
+    from app.platform_utils import autostart_command_ok
+
+    exe = tmp_path / "JKVoice.exe"
+    exe.write_bytes(b"x")
+    assert autostart_command_ok(f'"{exe}"')
+    assert not autostart_command_ok(f'"{tmp_path / "gone.exe"}"')
+    assert not autostart_command_ok("")
+    assert not autostart_command_ok(None)
+
+
+def test_overlay_info_queue_and_click_through():
+    import os
+
+    os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
+    from PySide6.QtCore import Qt
+    from PySide6.QtTest import QTest
+    from PySide6.QtWidgets import QApplication
+
+    from app.overlay import Pill
+
+    app = QApplication.instance() or QApplication([])
+    pill = Pill()
+    assert pill.testAttribute(Qt.WA_TransparentForMouseEvents)
+    pill.show_recording("bn")
+    QTest.qWait(250)
+    pill.show_info("Settings save holo", "bn")   # must queue, not replace
+    pill.show_error("side error")                # must queue too
+    pill.show_language("en")                     # badge only
+    assert pill.state == "recording" and pill.isVisible()
+    assert pill.badge.text() == "EN"
+    pill.show_done("done text", "bn")
+    QTest.qWait(2100)                            # done hides, queue flushes
+    assert pill.state == "info" and pill.isVisible()
+    QTest.qWait(2600)
+    assert pill.state == "error" and pill.isVisible()
+    pill.hide_pill()
+    # Warning re-shows after a hide.
+    pill.show_warning("bn")
+    QTest.qWait(250)
+    assert pill.isVisible() and pill.state == "warning"
+    pill.hide()
+    pill.show_warning("bn")
+    QTest.qWait(250)
+    assert pill.isVisible() and pill.state == "warning"
+    pill.hide_pill()
+    app.processEvents()
+
+
+# -- v1.0.3 audit fixes ---------------------------------------------------
+def test_filler_content_kept_and_toggle():
+    assert clean_text("i like this", "en") == "I like this."
+    assert clean_text("do you know", "en") == "Do you know?"
+    assert clean_text("i mean what i say", "en") == "I mean what I say."
+    assert clean_text("um hello there friend", "en",
+                      remove_fillers=False) == "Um hello there friend."
+    assert clean_text("um hello there friend", "en") == \
+        "Hello there friend."
+
+
+def test_beard_stays_beard():
+    for raw in ("দাড়ি কামাতে হবে", "আমার দাড়ি বড় হয়েছে"):
+        out = clean_text(apply_dictionary(raw, []), "bn")
+        assert "দাড়ি" in out and "দাঁড়ি" not in out, out
+    out = clean_text(apply_dictionary("দাড়ি use করা হয় নাই", []), "bn")
+    assert out.startswith("দাঁড়ি use")
+
+
+def test_zam_zam_dedupe_exempt():
+    out = clean_text(apply_dictionary("জমজম অফিসে যাব", []), "bn")
+    assert out == "Zam Zam office-এ যাব।"
+    assert clean_text("zam zam office", "en") == "Zam Zam office."
+    assert clean_text("the the report", "en") == "The report."
+
+
+def test_dual_model_requires_known_and_phonetic():
+    # Known word but no phonetic match: reject (old OR bug).
+    bn = [W("ঝুমঝুমি", 0.0, 0.6)]
+    text, reps = dual_model_replace(bn, [W("meeting", 0.0, 0.6)])
+    assert text == "ঝুমঝুমি" and reps == []
+    # Phonetic match but unknown word: reject.
+    text, reps = dual_model_replace(bn, [W("jhumjhumi", 0.0, 0.6)])
+    assert text == "ঝুমঝুমি" and reps == []
+    # Protected Bangla vs plausible English: reject.
+    for word, en in (("বাজার", "bazaar"), ("হাসপাতাল", "hospital"),
+                     ("সময়", "some"), ("ঢাকা", "dhaka"),
+                     ("বাজারে", "bazaar")):
+        text, reps = dual_model_replace([W(word, 0.0, 0.6)],
+                                        [W(en, 0.0, 0.6)])
+        assert text == word and reps == [], (word, text)
+    # Suffix preserved on replacement.
+    text, reps = dual_model_replace([W("স্প্রেডশিটটা", 0.0, 0.8)],
+                                    [W("spreadsheet", 0.0, 0.8)])
+    assert text == "spreadsheet-টা" and reps
+    text, reps = dual_model_replace([W("ওয়ার্কশিটটা", 0.0, 0.8)],
+                                    [W("worksheet", 0.0, 0.8)])
+    assert text == "worksheet-টা" and reps
+
+
+def test_spoken_numbers():
+    from app.numbers import convert_numbers
+
+    cases = [
+        ("পাঁচ হাজার টাকা", "5,000 টাকা"),
+        ("বিশ পারসেন্ট", "20%"),
+        ("ছাড় ২০ পারসেন্ট", "ছাড় 20%"),
+        ("five hundred taka", "500 taka"),
+        ("twenty percent", "20%"),
+        ("এক লাখ টাকা", "100,000 টাকা"),
+        ("দুই কোটি টাকা", "20,000,000 টাকা"),
+        ("সাড়ে তিনটায়", "3:30টায়"),
+        ("সাড়ে তিনটা বাজে", "3:30 বাজে"),
+        ("পাঁচ জানুয়ারি", "৫ জানুয়ারি"),
+        ("একটা দুইটা পাঁচটা", "একটা দুইটা পাঁচটা"),
+        ("পাঁচ বছর আগে", "পাঁচ বছর আগে"),
+        ("শূন্য এক সাত এক দুই তিন চার", "0171234"),
+        ("one meeting", "one meeting"),
+        ("সাড়ে পাঁচ হাজার টাকা", "5,500 টাকা"),
+    ]
+    for raw, expected in cases:
+        assert convert_numbers(raw) == expected, raw
+
+
+def test_proper_nouns_both_modes():
+    assert clean_text("we met on monday in dhaka", "en") == \
+        "We met on Monday in Dhaka."
+    assert clean_text("আমি monday তে dhaka যাব", "bn") == \
+        "আমি Monday-তে Dhaka যাব।"
+    assert "JK Voice" in clean_text("jk voice app", "en")
+    assert "TinyASR" in clean_text("tinyasr model", "en")
+    assert "Islamic Life Bangla" in clean_text(
+        "islamic life bangla channel", "en")
+
+
+def test_suffix_glue_and_false_entries():
+    assert apply_dictionary("রেইনফল মিডিয়ার কাজ") == \
+        "Rainfall Media-র কাজ"
+    assert apply_dictionary("ওয়েব সাইটটা") == "website-টা"
+    assert apply_dictionary("গুগল অ্যাডসে") == "Google Ads-এ"
+    assert apply_dictionary("জে কে ভয়েসটা") == "JK Voice-টা"
+    assert apply_dictionary("ক্লায়েন্টদের") == "client-দের"
+    assert apply_dictionary("মাছ কাটা হয়েছে") == "মাছ কাটা হয়েছে"
+    assert apply_dictionary("কাটা প্ল্যাটফর্ম") == "Kata platform"
+    assert apply_dictionary("রেইনফল হচ্ছে") == "রেইনফল হচ্ছে"
+    assert apply_dictionary("এআই এসইও পিক্সেল") == "AI SEO pixel"
+
+
+def test_punctuation_guards_v103():
+    cases = [
+        ("আমি জানি কেন সে আসে নাই", "bn", "আমি জানি কেন সে আসে নাই।"),
+        ("কেমন করে যেন সব ঠিক হয়ে গেল", "bn",
+         "কেমন করে যেন সব ঠিক হয়ে গেল।"),
+        ("কে জানে কী হবে", "bn", "কে জানে কী হবে।"),
+        ("জানি না সে আসবে কিনা", "bn", "জানি না সে আসবে কিনা।"),
+        ("who told you that", "en", "Who told you that?"),
+        ("hello how are you", "en", "Hello, how are you?"),
+        ("send the file okay", "en", "Send the file okay."),
+        ("watch the video first", "en", "Watch the video first."),
+        ("amazing results came from the campaign this month", "en",
+         "Amazing results came from the campaign this month."),
+        ("i was thinking...", "en", "I was thinking…"),
+        ("use e.g. facebook ads", "en", "Use e.g. Facebook ads."),
+    ]
+    for inp, lang, expected in cases:
+        text = apply_dictionary(inp, []) if lang == "bn" else inp
+        assert clean_text(text, lang) == expected, inp

@@ -36,4 +36,4 @@ Settings-e "Smart punctuation" toggle default ON.
 - **Numbers:** 50 percent -> 50%, spacing fixed around %.
 
 Full example table: docs/examples.md. Tests: tests/test_app.py
-punctuation cases + 68-case corpus in app/examples.py.
+punctuation cases + 128-case corpus in app/examples.py.

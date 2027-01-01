@@ -51,39 +51,122 @@ def set_autostart(enabled: bool) -> bool:
 
 
 def get_autostart() -> bool:
+    return get_autostart_command() is not None
+
+
+def get_autostart_command():
+    """The stored Run command, or None if autostart is not registered."""
     if not sys.platform.startswith("win"):
-        return False
+        return None
     try:
         import winreg
 
         with winreg.OpenKey(winreg.HKEY_CURRENT_USER, RUN_KEY) as key:
-            winreg.QueryValueEx(key, RUN_VALUE)
-            return True
+            value, _ = winreg.QueryValueEx(key, RUN_VALUE)
+            return str(value)
     except Exception:
+        return None
+
+
+def autostart_command_ok(command) -> bool:
+    """True when the stored command points at a file that still exists
+    (an old install folder would silently never launch)."""
+    if not command:
         return False
+    import re
+    from pathlib import Path
+
+    match = re.match(r'\s*"([^"]+)"', command) or re.match(r"\s*(\S+)", command)
+    if not match:
+        return False
+    return Path(match.group(1)).is_file()
+
+
+def repair_autostart(enabled: bool) -> bool:
+    """Verify the Run entry against reality and fix it.
+
+    enabled=True: entry must exist and point at the current exe;
+    a stale path (moved/reinstalled app) is rewritten.
+    enabled=False: any leftover entry is removed.
+    Returns True when the registry now matches `enabled`.
+    """
+    if not sys.platform.startswith("win"):
+        return False
+    command = get_autostart_command()
+    if enabled:
+        if command == launch_command() and autostart_command_ok(command):
+            return True
+        if command:
+            log.info("autostart path stale, repairing")
+        return set_autostart(True)
+    if command is None:
+        return True
+    return set_autostart(False)
 
 
 class Paster:
     """Put text at the cursor of the active app. Main thread only."""
 
+    MODIFIERS = ("ctrl", "windows", "shift", "alt")
+
     def __init__(self, clipboard, timer_factory):
         self.clipboard = clipboard
         self._timer_factory = timer_factory
+
+    def _wait_modifiers_released(self, timeout: float = 1.5) -> None:
+        """The stop tap may still hold Ctrl+Win; Ctrl+V then would open
+        clipboard history (Ctrl+Win+V) instead of pasting. Wait for the
+        user's fingers to lift, bounded so paste never hangs."""
+        try:
+            import time
+
+            import keyboard
+
+            deadline = time.monotonic() + timeout
+            while time.monotonic() < deadline:
+                if not any(keyboard.is_pressed(key)
+                           for key in self.MODIFIERS):
+                    return
+                time.sleep(0.02)
+            log.warning("paste: modifier key still held after %.1fs", timeout)
+        except Exception as exc:
+            log.warning("paste modifier wait skipped: %s", exc)
+
+    def _snapshot_clipboard(self):
+        """Copy the full clipboard (image/files too), not just text.
+        Returns (mime_data_or_None, had_content)."""
+        try:
+            from PySide6.QtCore import QMimeData
+
+            source = self.clipboard.mimeData()
+            if source is None or not source.formats():
+                return None, False
+            snapshot = QMimeData()
+            for fmt in source.formats():
+                snapshot.setData(fmt, source.data(fmt))
+            return snapshot, True
+        except Exception as exc:
+            log.warning("clipboard snapshot fail, image may not restore: %s",
+                        exc)
+            return None, True
 
     def deliver(self, text: str, mode: str) -> str:
         """Returns how it was delivered: paste / type / clipboard."""
         if mode == "clipboard":
             self.clipboard.setText(text)
             return "clipboard"
+        self._wait_modifiers_released()
         if mode == "type":
             self._type(text)
             return "type"
-        # paste: clipboard + Ctrl+V, then restore previous clipboard text
-        previous = self.clipboard.text()
+        # paste: clipboard + Ctrl+V, then restore previous clipboard
+        snapshot, had_content = self._snapshot_clipboard()
+        previous_text = self.clipboard.text()
         try:
             self.clipboard.setText(text)
-            import keyboard
             import time
+
+            import keyboard
 
             time.sleep(0.05)
             keyboard.send("ctrl+v")
@@ -91,10 +174,21 @@ class Paster:
             log.warning("paste fail (%s), typing instead", exc)
             self._type(text)
             return "type"
-        if previous and previous != text:
+        if had_content and previous_text != text:
+            def restore():
+                try:
+                    if snapshot is not None:
+                        self.clipboard.setMimeData(snapshot)
+                    elif previous_text:
+                        self.clipboard.setText(previous_text)
+                    else:
+                        log.warning("clipboard image could not be preserved")
+                except Exception:
+                    log.exception("clipboard restore fail")
+
             timer = self._timer_factory()
             timer.setSingleShot(True)
-            timer.timeout.connect(lambda: self.clipboard.setText(previous))
+            timer.timeout.connect(restore)
             timer.start(450)
         return "paste"
 
