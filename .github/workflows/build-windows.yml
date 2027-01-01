@@ -1,0 +1,144 @@
+name: Build JK Voice for Windows
+
+on:
+  workflow_dispatch:
+  push:
+    branches: [main]
+    tags: ["v*"]
+
+permissions:
+  contents: write
+
+concurrency:
+  group: build-windows
+  cancel-in-progress: false
+
+jobs:
+  build:
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+          cache: pip
+
+      - name: Install dependencies
+        run: |
+          python -m pip install --upgrade pip
+          python -m pip install -r requirements.txt pyinstaller==6.22.3 pytest pillow
+
+      - name: Generate icon assets
+        run: python tools/make_icon.py
+
+      - name: Unit tests
+        run: python -m pytest tests/ -q
+
+      - name: Source selftest and version
+        run: |
+          python run.py --version
+          python run.py --selftest
+
+      - name: Build JKVoice.exe
+        run: python -m PyInstaller --noconfirm JKVoice.spec
+
+      - name: Verify bundled files
+        shell: pwsh
+        run: |
+          $must = @(
+            "dist/JKVoice/JKVoice.exe",
+            "dist/JKVoice/_internal/PySide6/plugins/platforms/qwindows.dll",
+            "dist/JKVoice/_internal/pytinyasr/tinyasr.dll",
+            "dist/JKVoice/_internal/pytinyasr/models.json",
+            "dist/JKVoice/_internal/assets/jk-voice.ico"
+          )
+          foreach ($f in $must) {
+            if (-not (Test-Path $f)) { throw "Missing: $f" }
+            Write-Host "OK $f"
+          }
+          $pa = Get-ChildItem dist/JKVoice/_internal/_sounddevice_data -Recurse -Filter "libportaudio64bit.dll"
+          if (-not $pa) { throw "Missing PortAudio DLL" }
+          $pa | ForEach-Object { Write-Host "OK $($_.FullName)" }
+
+      - name: Exe smoke test
+        shell: pwsh
+        run: |
+          foreach ($flag in @("--version", "--selftest")) {
+            $p = Start-Process -FilePath "dist\JKVoice\JKVoice.exe" `
+              -ArgumentList $flag -Wait -PassThru -NoNewWindow
+            Write-Host "JKVoice.exe $flag exit code: $($p.ExitCode)"
+            if ($p.ExitCode -ne 0) { throw "JKVoice.exe $flag failed" }
+          }
+
+      - name: Install Inno Setup if missing
+        shell: pwsh
+        run: |
+          $iscc = "${env:ProgramFiles(x86)}\Inno Setup 6\ISCC.exe"
+          if (-not (Test-Path $iscc)) {
+            choco install innosetup -y --no-progress
+          }
+          if (-not (Test-Path $iscc)) { throw "ISCC.exe not found" }
+          Write-Host "ISCC: $iscc"
+
+      - name: Build installer JK-Voice-Setup.exe
+        shell: pwsh
+        run: |
+          & "${env:ProgramFiles(x86)}\Inno Setup 6\ISCC.exe" installer\JKVoice.iss
+          if (-not (Test-Path "installer\output\JK-Voice-Setup.exe")) {
+            throw "Installer not produced"
+          }
+
+      - name: Portable zip and checksums
+        shell: pwsh
+        run: |
+          Compress-Archive -Path dist/JKVoice -DestinationPath JK-Voice-Portable.zip -Force
+          Copy-Item installer\output\JK-Voice-Setup.exe JK-Voice-Setup.exe
+          $lines = foreach ($f in @("JK-Voice-Setup.exe", "JK-Voice-Portable.zip")) {
+            $hash = (Get-FileHash $f -Algorithm SHA256).Hash.ToLower()
+            "$hash  $f"
+          }
+          $lines | Set-Content -Encoding ascii JK-Voice-SHA256.txt
+          Get-Content JK-Voice-SHA256.txt
+          Get-Item JK-Voice-Setup.exe, JK-Voice-Portable.zip |
+            ForEach-Object { Write-Host "$($_.Name) $($_.Length) bytes" }
+
+      - name: Upload build artifacts
+        uses: actions/upload-artifact@v4
+        with:
+          name: JK-Voice-Windows
+          path: |
+            JK-Voice-Setup.exe
+            JK-Voice-Portable.zip
+            JK-Voice-SHA256.txt
+
+      - name: Publish GitHub Release
+        shell: pwsh
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          $tag = if ($env:GITHUB_REF -like "refs/tags/*") {
+            $env:GITHUB_REF_NAME
+          } else { "v1.0.0" }
+          $notes = @"
+          JK Voice 1.0.0 - Bangla + English dictation, 100% local.
+
+          Install: JK-Voice-Setup.exe download kore double-click koro.
+          Admin lagbe na. Prothombar voice model download hobe (pray 70 MB),
+          tarpor puropuri offline.
+
+          Hotkey: Ctrl+Windows press kore bolo, abar press korle lekha
+          cursor-e paste. Language switch: Ctrl+Shift+L.
+
+          Portable version chaile JK-Voice-Portable.zip extract kore
+          JKVoice.exe chalao.
+          "@
+          gh release view $tag *> $null
+          if ($LASTEXITCODE -eq 0) {
+            gh release upload $tag JK-Voice-Setup.exe JK-Voice-Portable.zip JK-Voice-SHA256.txt --clobber
+          } else {
+            gh release create $tag JK-Voice-Setup.exe JK-Voice-Portable.zip JK-Voice-SHA256.txt `
+              --title "JK Voice 1.0.0" --notes $notes
+          }
+          if ($LASTEXITCODE -ne 0) { throw "Release publish failed" }
+          Write-Host "Release $tag published"
