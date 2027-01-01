@@ -4,7 +4,7 @@
 ; Output: installer\output\JK-Voice-Setup.exe
 
 #define MyAppName "JK Voice"
-#define MyAppVersion "1.0.0"
+#define MyAppVersion "1.0.1"
 #define MyAppPublisher "MD Jihad Kazi"
 #define MyAppExeName "JKVoice.exe"
 

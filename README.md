@@ -1,5 +1,7 @@
 # JK Voice
 
+Version 1.0.1
+
 Bangla + English voice dictation, Wispr Flow style, kintu **100% local**.
 Telegram TinyASR engine diye chole. Kono cloud nai, kono API key nai,
 kono masik khorcha nai. Tomar voice PC-r baire jay na.
@@ -36,7 +38,15 @@ double-click korle portable Python diye setup hoye jay.
   Lekha cursor jekhane ache sekhane paste hoye jabe.
 - Chaile **hold** koreo bolte paro: Ctrl+Win dhore bolo, chharlei paste.
   Short tap = start/stop toggle, lomba hold = push-to-talk. Dutoi chole.
-- Age Ctrl dhoro, tarpor Windows key press koro. Start menu khulbe na.
+- Press order matter kore na (v1.0.1 theke): age Windows key dhore
+  tarpor Ctrl press korleo Start menu ba FxSound khulbe na. Shudhu
+  Windows key tap korle Start menu ager motoi khulbe, Win+E type
+  shortcut-o kaj korbe.
+- Recording cholar somoy screen-er niche pill ta sobsomoy dekhabe:
+  lal/orange dot pulse korbe, waveform tomar asol voice level-e
+  norbe. Mic theke sound na ashle pill-e lal error dekhabe
+  ("Mic theke sound ashche na"), ar sound khub kom hole holud
+  warning dekhabe. Mane capture hocche kina sobsomoy bojha jabe.
 - Bolte bolte screen-er niche JK Voice pill-e live lekha, waveform ar
   language badge (বাংলা / EN) dekhabe.
 - **Language bodlano:** Ctrl+Shift+L, othoba tray icon-e right-click
@@ -73,6 +83,13 @@ Log: `%APPDATA%\JKVoice\jk-voice.log`.
 - **Mic kaj kore na:** Windows Settings > Privacy & security > Microphone
   > "Let desktop apps access your microphone" on koro. Settings window-e
   sothik microphone select korecho kina dekho.
+- **Ctrl+Win dhorle pill ashe-jay / FxSound khule (v1.0.0 bug):**
+  v1.0.1-e fix hoyeche. Release page theke notun JK-Voice-Setup.exe
+  download kore abar install koro, settings theke jabe.
+- **Pill-e lal error "Mic theke sound ashche na":** Mic theke kono
+  audio ashche na. Settings window-e sothik microphone select koro,
+  Windows mic privacy on ache kina dekho, onno app mic dhore rekheche
+  kina dekho.
 - **Hotkey kaj kore na:** Onno app eki hotkey dhore rekheche kina dekho
   (Wispr Flow chalu thakle bondho koro). Settings theke hotkey bodle dao.
 - **Admin app-e paste hoy na:** Windows niyom: normal app admin (Run as

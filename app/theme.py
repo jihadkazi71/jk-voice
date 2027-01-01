@@ -15,6 +15,7 @@ MUTED = "#C4B5A6"
 FAINT = "#8A7B6D"
 GREEN = "#4ADE80"
 RED = "#F87171"
+AMBER = "#FBBF24"
 
 STYLESHEET = f"""
 QWidget {{

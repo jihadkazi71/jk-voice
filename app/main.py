@@ -15,6 +15,7 @@ from PySide6.QtWidgets import QApplication, QMenu, QSystemTrayIcon
 
 from . import APP_NAME, __version__
 from .audio import MicError, MicRecorder
+from .capture_health import CaptureHealth
 from .cleanup import clean_text
 from .codeswitch import apply_dictionary, dual_model_replace, parse_user_pairs
 from .config import Store, app_data_dir
@@ -50,6 +51,7 @@ class Bridge(QObject):
     session_done = Signal(dict)
     session_error = Signal(str)
     model_ready = Signal(str, object)
+    capture_state = Signal(str)
 
 
 class Session(threading.Thread):
@@ -59,11 +61,22 @@ class Session(threading.Thread):
         super().__init__(daemon=True, name="dictation-session")
         self.app = app
         self.language = language
+        self.started_at = time.monotonic()
+        self.health = CaptureHealth(self.started_at)
+        self._health_state = "ok"
         self.recorder = MicRecorder(
             device_name=app.store.settings.mic_device,
             on_level=lambda lv: app.bridge.level.emit(lv),
+            on_frame=self._on_frame,
         )
-        self.started_at = time.monotonic()
+
+    def _on_frame(self, rms: float):
+        now = time.monotonic()
+        self.health.frame(now, rms)
+        state = self.health.state(now)
+        if state != self._health_state:
+            self._health_state = state
+            self.app.bridge.capture_state.emit(state)
 
     def stop(self) -> None:
         self.recorder.stop()
@@ -76,6 +89,8 @@ class Session(threading.Thread):
         try:
             self.recorder.start()
         except MicError as exc:
+            self.health.stream_error()
+            app.bridge.capture_state.emit("error")
             app.bridge.session_error.emit(str(exc))
             return
         audio_chunks = []
@@ -159,6 +174,10 @@ class JKVoiceApp(QObject):
         self.machine = TapHoldMachine(self.store.settings.mode)
         self.session: Session | None = None
         self.processing = False
+        self._capture_failed = False
+        self._health_timer = QTimer(self)
+        self._health_timer.setInterval(200)
+        self._health_timer.timeout.connect(self._check_capture_health)
 
         self.bridge.hotkey_press.connect(self._on_hotkey_press)
         self.bridge.hotkey_release.connect(self._on_hotkey_release)
@@ -168,6 +187,7 @@ class JKVoiceApp(QObject):
         self.bridge.session_done.connect(self._on_session_done)
         self.bridge.session_error.connect(self._on_session_error)
         self.bridge.model_ready.connect(self._on_model_ready)
+        self.bridge.capture_state.connect(self._on_capture_state)
         self.window.settings_saved.connect(self._apply_settings)
         self.window.copy_requested.connect(
             lambda text: qt_app.clipboard().setText(text))
@@ -326,7 +346,9 @@ class JKVoiceApp(QObject):
         if self.welcome is not None and self.welcome.isVisible():
             self.welcome.set_status(
                 "Voice model ready. Hotkey press kore bolo.")
-        if language == self.store.settings.language and self.session is None:
+        if self.session is not None and language == self.session.language:
+            self.pill.back_to_recording(language)
+        elif language == self.store.settings.language and self.session is None:
             self.pill.show_info(
                 f"Ready. {format_hotkey(self.store.settings.hotkey)} "
                 f"press kore bolo ({'বাংলা' if language == 'bn' else 'EN'})",
@@ -346,15 +368,40 @@ class JKVoiceApp(QObject):
         self.set_language("en" if self.store.settings.language == "bn" else "bn")
 
     # -- dictation ------------------------------------------------------------
+    def _on_capture_state(self, state: str):
+        if self.session is None:
+            return
+        language = self.session.language
+        log.info("capture health %s", state)
+        if state == "error":
+            self._capture_failed = True
+            self.pill.show_capture_error(language)
+        elif state == "warning":
+            self.pill.show_warning(language)
+        elif state == "ok" and not self._capture_failed:
+            self.pill.back_to_recording(language)
+
+    def _check_capture_health(self):
+        if self.session is None:
+            self._health_timer.stop()
+            return
+        state = self.session.health.state(time.monotonic())
+        if state != self.session._health_state:
+            self.session._health_state = state
+            self._on_capture_state(state)
+
     def _on_hotkey_press(self):
         action = self.machine.press()
+        log.info("hotkey press action=%s", action)
         if action == "start":
             self.start_dictation()
         elif action == "stop":
             self.stop_dictation()
 
     def _on_hotkey_release(self):
-        if self.machine.release() == "stop":
+        action = self.machine.release()
+        log.info("hotkey release action=%s", action)
+        if action == "stop":
             self.stop_dictation()
 
     def toggle_dictation(self):
@@ -371,25 +418,41 @@ class JKVoiceApp(QObject):
         if self.session is not None or self.processing:
             return
         language = self.store.settings.language
+        self._capture_failed = False
         self.session = Session(self, language)
-        self.pill.show_recording(language)
         if not self.engine.is_loaded(language):
-            self.pill.set_partial("Model load hocche, bolo, audio joma hocche...")
+            self.pill.show_loading(language)
+            self._preload(language, quiet=True)
+        else:
+            self.pill.show_recording(language)
+        self._health_timer.start()
         self.session.start()
         log.info("dictation start lang=%s", language)
 
     def stop_dictation(self):
         if self.session is None:
             return
+        self._health_timer.stop()
         self.processing = True
-        self.pill.show_processing(self.session.language)
+        if self._capture_failed or self.session.health.frames == 0:
+            self._capture_failed = True
+            self.pill.show_capture_error(self.session.language)
+            self.pill.schedule_hide(3000)
+        else:
+            self.pill.show_processing(self.session.language)
         self.session.stop()
         log.info("dictation stop, processing")
 
     def _on_session_done(self, result: dict):
         self.session = None
         self.processing = False
+        self._health_timer.stop()
         self.machine.force_stop()
+        if self._capture_failed:
+            self._capture_failed = False
+            log.info("capture failed, no paste attempt")
+            self.pill.schedule_hide(3000)
+            return
         text = result["text"]
         log.info("done lang=%s dur=%.1fs total=%.1fs dual=%.2fs text=%r raw=%r",
                  result["language"], result["duration"],
@@ -414,6 +477,7 @@ class JKVoiceApp(QObject):
     def _on_session_error(self, message: str):
         self.session = None
         self.processing = False
+        self._health_timer.stop()
         self.machine.force_stop()
         log.error("session error: %s", message)
         self.pill.show_error(message)

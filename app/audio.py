@@ -44,9 +44,10 @@ def resolve_device(name: str):
 class MicRecorder:
     """Push-to-talk recorder. Callback fills a queue; consumer thread reads."""
 
-    def __init__(self, device_name: str = "", on_level=None):
+    def __init__(self, device_name: str = "", on_level=None, on_frame=None):
         self.device_name = device_name
         self.on_level = on_level
+        self.on_frame = on_frame
         self.chunks: queue.Queue = queue.Queue()
         self._stream = None
         self.level = 0.0
@@ -59,11 +60,13 @@ class MicRecorder:
                 log.debug("mic status: %s", status)
             samples = indata[:, 0].copy()  # float32 mono
             self.chunks.put(samples)
-            if self.on_level is not None:
-                import numpy as np
+            import numpy as np
 
-                rms = float(np.sqrt(np.mean(np.square(samples)))) if len(samples) else 0.0
-                self.level = min(1.0, rms * 6.0)
+            rms = float(np.sqrt(np.mean(np.square(samples)))) if len(samples) else 0.0
+            self.level = min(1.0, rms * 6.0)
+            if self.on_frame is not None:
+                self.on_frame(rms)
+            if self.on_level is not None:
                 self.on_level(self.level)
 
         try:

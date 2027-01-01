@@ -3,13 +3,19 @@
 The default hotkey is Ctrl+Windows, Wispr Flow style:
   - Short tap Ctrl+Win: start recording. Tap again: stop and paste.
   - Hold Ctrl+Win, speak, release after 0.6s: stop and paste.
-Only the full combination triggers. Windows key alone never triggers,
-and the final key of the combination is suppressed so the Start menu
-does not open when Ctrl is held first and Windows is pressed second.
+Press order does not matter (v1.0.1 fix): if the Windows key goes
+down first it is buffered and suppressed for a short grace window.
+If Ctrl completes the combo inside the window, Start/FxSound never
+see the Windows key. If it does not (Win tap alone, Win+E, long Win
+hold), the buffered Windows key is replayed so normal Windows
+behaviour is preserved. After a combo release, the tracker only
+re-arms once every combo key is fully released, so partial
+release/re-press cycles can never flicker start/stop.
 """
 from __future__ import annotations
 
 import logging
+import threading
 import time
 
 log = logging.getLogger(__name__)
@@ -68,18 +74,39 @@ def format_hotkey(text: str) -> str:
 
 
 class ComboTracker:
-    """Pure logic: feed key events, get 'press' / 'release' for a combo.
+    """Pure state machine: feed key events, get 'press' / 'release'.
 
-    Returns (action, suppress) where action is 'press', 'release' or None.
-    Suppress is True only for the key event that completes the combo and
-    for repeats / the matching key-up, so Ctrl+Win does not open Start.
+    Returns (action, suppress). For a multi-key combo containing the
+    Windows key, a Windows-first press is buffered (suppressed) for
+    GRACE_SECONDS: completion inside the window fires the combo with
+    the Windows key never reaching Windows; otherwise the buffered key
+    is replayed through the replay callback (Win tap opens Start,
+    Win+E still works, long Win hold passes through). After a combo
+    release, re-arm happens only when every combo key is up, so
+    partial release/re-press cycles never re-fire press (no flicker).
+    Auto-repeat downs never fire press again.
     """
 
-    def __init__(self, hotkey: str):
-        self.groups = [ALIASES.get(p, {p}) for p in parse_hotkey(hotkey)]
+    GRACE_SECONDS = 0.30
+
+    def __init__(self, hotkey: str, replay=None, clock=None):
+        self.parts = parse_hotkey(hotkey)
+        self.groups = [ALIASES.get(p, {p}) for p in self.parts]
+        self.replay = replay or (lambda name, event_type: None)
+        self.clock = clock or time.monotonic
         self.pressed: set = set()
         self.active = False
         self._suppressed_names: set = set()
+        self._win_index = (self.parts.index("windows")
+                           if "windows" in self.parts else None)
+        self._buffer_name = None      # physical Windows key name buffered
+        self._buffer_since = None
+        self._passthrough = False     # buffered Win replayed, OS owns it
+        self._draining = False        # released, waiting for all keys up
+
+    @property
+    def buffering(self) -> bool:
+        return self._buffer_name is not None
 
     def _group_index(self, name: str):
         for i, group in enumerate(self.groups):
@@ -87,29 +114,95 @@ class ComboTracker:
                 return i
         return None
 
-    def feed(self, name: str, event_type: str):
+    def _replay_buffered_down(self):
+        name = self._buffer_name
+        self._buffer_name = None
+        self._buffer_since = None
+        self._passthrough = True
+        self._suppressed_names.discard(name)
+        log.info("hotkey: replay buffered %s down", name)
+        self.replay(name, "down")
+
+    def expire(self, now: float | None = None) -> bool:
+        """Grace window elapsed with Win still held alone: replay it."""
+        now = self.clock() if now is None else now
+        if (self.buffering
+                and now - self._buffer_since >= self.GRACE_SECONDS):
+            self._replay_buffered_down()
+            return True
+        return False
+
+    def feed(self, name: str, event_type: str, now: float | None = None):
+        now = self.clock() if now is None else now
         name = (name or "").lower()
         idx = self._group_index(name)
+
         if idx is None:
+            # Non-combo key: Win+E style shortcut while Win is buffered.
+            if event_type == "down" and self.buffering:
+                self._replay_buffered_down()
             return None, False
+
         if event_type == "down":
-            was_active = self.active
+            if idx in self.pressed:
+                # Auto-repeat: never re-fire, keep suppression state.
+                return None, name in self._suppressed_names
             self.pressed.add(idx)
-            self.active = len(self.pressed) == len(self.groups)
-            if self.active and not was_active:
+
+            if self._draining or self._passthrough:
+                # No re-trigger until every combo key is fully released.
+                # Suppress combo keys we own; in passthrough the OS owns
+                # the replayed Windows key, so let its repeats pass.
+                if self._passthrough and idx == self._win_index:
+                    return None, False
+                self._suppressed_names.add(name)
+                return None, True
+
+            if len(self.pressed) == len(self.groups):
+                # Combo complete (either press order).
+                self._buffer_name = None
+                self._buffer_since = None
+                self.active = True
                 self._suppressed_names.add(name)
                 return "press", True
-            if self.active and was_active:
-                return None, name in self._suppressed_names  # repeat: debounce
+
+            if (idx == self._win_index and len(self.groups) > 1
+                    and len(self.pressed) == 1):
+                # Windows key first, alone: buffer and suppress it so
+                # Start/FxSound never see it if Ctrl follows quickly.
+                self._buffer_name = name
+                self._buffer_since = now
+                self._suppressed_names.add(name)
+                return None, True
             return None, False
+
         if event_type == "up":
             was_active = self.active
             self.pressed.discard(idx)
-            self.active = len(self.pressed) == len(self.groups)
             suppress = name in self._suppressed_names
             self._suppressed_names.discard(name)
-            if was_active and not self.active:
+
+            if self.buffering and idx == self._win_index:
+                # Win tapped alone inside grace: replay a real tap so
+                # the Start menu still opens.
+                buffered = self._buffer_name
+                self._buffer_name = None
+                self._buffer_since = None
+                log.info("hotkey: replay buffered %s tap", buffered)
+                self.replay(buffered, "down")
+                self.replay(buffered, "up")
+                if not self.pressed:
+                    self._passthrough = False
+                    self._draining = False
+                return None, True
+
+            if was_active:
+                self.active = False
+                self._draining = bool(self.pressed)
                 return "release", suppress
+            if not self.pressed:
+                self._draining = False
+                self._passthrough = False
             return None, suppress
         return None, False
 
@@ -117,6 +210,10 @@ class ComboTracker:
         self.pressed.clear()
         self.active = False
         self._suppressed_names.clear()
+        self._buffer_name = None
+        self._buffer_since = None
+        self._passthrough = False
+        self._draining = False
 
 
 class TapHoldMachine:
@@ -188,7 +285,11 @@ class TapHoldMachine:
 
 
 class GlobalHotkeys:
-    """keyboard-library hook feeding two ComboTrackers (dictate + language)."""
+    """keyboard-library hook feeding two ComboTrackers (dictate + language).
+
+    Owns the grace timer for Windows-first buffering and the replay
+    injection, guarded so replayed events never recurse into the hook.
+    """
 
     def __init__(self, on_dictate_press, on_dictate_release, on_language):
         self.on_dictate_press = on_dictate_press
@@ -197,34 +298,89 @@ class GlobalHotkeys:
         self.dictate_tracker = None
         self.language_tracker = None
         self._hook = None
+        self._lock = threading.RLock()
+        self._timer = None
+        self._replaying = False
 
     def configure(self, dictate_hotkey: str, language_hotkey: str) -> None:
         # Validate first so a bad setting never kills the working hook.
-        dictate = ComboTracker(dictate_hotkey)
-        language = ComboTracker(language_hotkey)
-        self.dictate_tracker = dictate
-        self.language_tracker = language
+        dictate = ComboTracker(dictate_hotkey, replay=self._replay)
+        language = ComboTracker(language_hotkey, replay=self._replay)
+        with self._lock:
+            self._cancel_timer()
+            self.dictate_tracker = dictate
+            self.language_tracker = language
         if self._hook is None:
             import keyboard
 
             self._hook = keyboard.hook(self._on_event, suppress=True)
 
+    def _replay(self, name: str, event_type: str) -> None:
+        try:
+            import keyboard
+
+            self._replaying = True
+            try:
+                if event_type == "down":
+                    keyboard.press(name)
+                else:
+                    keyboard.release(name)
+            finally:
+                self._replaying = False
+        except Exception:
+            log.exception("hotkey replay fail %s %s", name, event_type)
+
+    def _cancel_timer(self):
+        if self._timer is not None:
+            self._timer.cancel()
+            self._timer = None
+
+    def _sync_timer(self):
+        tracker = self.dictate_tracker
+        if tracker is not None and tracker.buffering:
+            if self._timer is None:
+                self._timer = threading.Timer(
+                    ComboTracker.GRACE_SECONDS + 0.02, self._on_grace_expired)
+                self._timer.daemon = True
+                self._timer.start()
+        else:
+            self._cancel_timer()
+
+    def _on_grace_expired(self):
+        with self._lock:
+            self._timer = None
+            if self.dictate_tracker is not None:
+                self.dictate_tracker.expire()
+
     def _on_event(self, event) -> bool:
         """Blocking hook: return False to suppress, True to pass through."""
+        if self._replaying or getattr(event, "is_injected", False):
+            return True
         try:
             name = (event.name or "").lower()
             suppress = False
-            if self.dictate_tracker is not None:
-                action, sup = self.dictate_tracker.feed(name, event.event_type)
-                suppress = suppress or sup
-                if action == "press":
+            actions = []
+            with self._lock:
+                if self.dictate_tracker is not None:
+                    action, sup = self.dictate_tracker.feed(
+                        name, event.event_type)
+                    suppress = suppress or sup
+                    if action:
+                        actions.append(("dictate", action))
+                if self.language_tracker is not None:
+                    action, sup = self.language_tracker.feed(
+                        name, event.event_type)
+                    suppress = suppress or sup
+                    if action == "press":
+                        actions.append(("language", action))
+                self._sync_timer()
+            for kind, action in actions:
+                log.info("hotkey %s %s", kind, action)
+                if kind == "dictate" and action == "press":
                     self.on_dictate_press()
-                elif action == "release":
+                elif kind == "dictate" and action == "release":
                     self.on_dictate_release()
-            if self.language_tracker is not None:
-                action, sup = self.language_tracker.feed(name, event.event_type)
-                suppress = suppress or sup
-                if action == "press":
+                elif kind == "language":
                     self.on_language()
             return not suppress
         except Exception:
@@ -232,6 +388,8 @@ class GlobalHotkeys:
             return True
 
     def stop(self) -> None:
+        with self._lock:
+            self._cancel_timer()
         if self._hook is not None:
             try:
                 import keyboard

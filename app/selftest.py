@@ -42,7 +42,7 @@ def run_selftest() -> int:
 
         from app import APP_NAME, __version__
         assert APP_NAME == "JK Voice", APP_NAME
-        assert __version__ == "1.0.0", __version__
+        assert __version__ == "1.0.1", __version__
 
     def assets():
         from app.assets import asset_path
@@ -100,5 +100,5 @@ def run_selftest() -> int:
     if failed:
         print(f"SELFTEST FAIL: {', '.join(failed)}")
         return 1
-    print("SELFTEST OK: JK Voice 1.0.0")
+    print("SELFTEST OK: JK Voice 1.0.1")
     return 0

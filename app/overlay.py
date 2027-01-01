@@ -169,6 +169,12 @@ class Pill(QWidget):
             color = theme.ORANGE_LIGHT if self._pulse_on else theme.ORANGE_DEEP
             self.dot.setStyleSheet(
                 f"color: {color}; font-size: 15px; background: transparent;")
+        elif self._state in ("warning", "capture_error", "loading"):
+            colors = {"warning": theme.AMBER, "capture_error": theme.RED,
+                      "loading": theme.ORANGE_LIGHT}
+            glyph = "!" if self._state != "loading" else "●"
+            self._set_dot(glyph, colors[self._state] if self._pulse_on
+                          else theme.ORANGE_DEEP, 16)
         elif self._state == "processing":
             self.wave.push_level(0.55 if self._pulse_on else 0.22)
             self._dots = (self._dots + 1) % 4
@@ -204,6 +210,63 @@ class Pill(QWidget):
 
     def push_level(self, level: float):
         self.wave.push_level(level)
+
+    def show_loading(self, language: str):
+        """Model loading: pill stays visible, never silent/invisible."""
+        self._state = "loading"
+        self.set_language(language)
+        self._set_dot("●", theme.ORANGE_LIGHT, 16)
+        self.wave.show()
+        self._reset_text_style()
+        self.text.setText("Model load hocche, ektu wait koro..."
+                          if language == "bn" else "Model loading...")
+        self._pulse.start()
+        self._show()
+
+    def show_warning(self, language: str):
+        """Frames arriving but silence: amber, stays while recording."""
+        if self._state == "warning":
+            return
+        self._state = "warning"
+        self.set_language(language)
+        self._set_dot("!", theme.AMBER, 16)
+        self.wave.show()
+        self.text.setStyleSheet(
+            f"color: {theme.AMBER}; font-size: 13px; font-weight: 700;"
+            "background: transparent;")
+        self.text.setText("Sound pacchi na, mic check koro")
+        self._pulse.start()
+        self._show()
+
+    def show_capture_error(self, language: str):
+        """No mic frames / stream error: red, stays visible while held."""
+        if self._state == "capture_error":
+            return
+        self._state = "capture_error"
+        self.set_language(language)
+        self._set_dot("!", theme.RED, 17)
+        self.wave.show()
+        self.text.setStyleSheet(
+            f"color: {theme.RED}; font-size: 13px; font-weight: 700;"
+            "background: transparent;")
+        self.text.setText("Mic theke sound ashche na. Settings-e mic check koro")
+        self._pulse.start()
+        self._show()
+
+    def back_to_recording(self, language: str):
+        """Warning/error cleared by real voice: normal recording pill."""
+        self._state = "recording"
+        self.set_language(language)
+        self._set_dot("●", theme.ORANGE_LIGHT)
+        self.wave.show()
+        self._reset_text_style()
+        self.text.setText("শুনছি... বলো" if language == "bn"
+                          else "Listening... speak")
+        self._pulse.start()
+        self._show()
+
+    def schedule_hide(self, delay_ms: int = 3000):
+        self._hide_timer.start(delay_ms)
 
     def show_processing(self, language: str):
         self._state = "processing"
