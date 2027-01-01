@@ -19,12 +19,12 @@ VSVersionInfo(
             StringStruct("CompanyName", "MD Jihad Kazi"),
             StringStruct("FileDescription",
                          "JK Voice - Bangla + English dictation, 100% local"),
-            StringStruct("FileVersion", "1.0.1"),
+            StringStruct("FileVersion", "1.0.2"),
             StringStruct("InternalName", "JKVoice"),
             StringStruct("LegalCopyright", "Copyright (c) 2027 MD Jihad Kazi"),
             StringStruct("OriginalFilename", "JKVoice.exe"),
             StringStruct("ProductName", "JK Voice"),
-            StringStruct("ProductVersion", "1.0.1"),
+            StringStruct("ProductVersion", "1.0.2"),
           ],
         )
       ]

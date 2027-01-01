@@ -71,8 +71,15 @@ def clean_text(
     punctuation: bool = True,
     remove_fillers: bool = True,
     dictionary: list | None = None,
+    words: list | None = None,
 ) -> str:
-    """Clean one transcription. Returns '' for empty input."""
+    """Clean one transcription. Returns '' for empty input.
+
+    Order: fillers, dictionary, context corrections (দাঁড়াইয়া ->
+    দাঁড়ি in punctuation context), then the smart punctuation skill
+    (question gets ?, statement gets ।/.). words optionally carries
+    ASR word timestamps for sentence segmentation by pause gaps.
+    """
     if not text:
         return ""
     text = text.strip()
@@ -82,11 +89,15 @@ def clean_text(
     text = _fix_spacing(text)
     if not text:
         return ""
+    from .corrections import apply_corrections
+
+    text = apply_corrections(text, language)
     if language == "en":
         text = _capitalise_english(text)
     if punctuation:
-        enders = _BN_END if language == "bn" else _EN_END
-        if not text.endswith(enders):
-            # A trailing comma or semicolon becomes the sentence ender.
-            text = text.rstrip(",;:") + ("।" if language == "bn" else ".")
+        from .punctuation import smart_punctuate
+
+        text = smart_punctuate(text, language, words=words)
+        if language == "en":
+            text = _capitalise_english(text)
     return text.strip()

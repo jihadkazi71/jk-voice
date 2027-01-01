@@ -72,7 +72,7 @@ CASES = [
     ("পাসওয়ার্ডটা বদলাও", "password-টা বদলাও"),
     ("কাস্টমারকে মেসেজ দাও", "customer-কে message দাও"),
     ("অর্ডারগুলো ডেলিভারি হবে", "order-গুলো delivery হবে"),
-    ("কমেন্টগুলোতে রিপ্লাই দাও", "comment-গুলোতে রিপ্লাই দাও"),
+    ("কমেন্টগুলোতে রিপ্লাই দাও", "comment-গুলোতে reply দাও"),
     ("থাম্বনেইলটা ডিজাইন করো", "thumbnail-টা design করো"),
     ("স্ক্রিপ্টটা ফাইনাল করো", "script-টা final করো"),
     ("ড্যাশবোর্ডে অ্যানালিটিক্স দেখো", "dashboard-এ analytics দেখো"),
@@ -225,7 +225,7 @@ def test_jk_voice_identity_and_defaults():
     from app import APP_NAME, __version__
 
     assert APP_NAME == "JK Voice"
-    assert __version__ == "1.0.1"
+    assert __version__ == "1.0.2"
     s = Settings().validate()
     assert "JK Voice" in s.dictionary
     assert s.welcomed is False
@@ -257,7 +257,7 @@ def test_old_folder_migration(tmp_path, monkeypatch):
     assert store.history[0]["text"] == "purano lekha"
 
 
-# -- v1.0.1 hotkey flicker / Win-first simulation ----------------------------
+# -- v1.0.2 hotkey flicker / Win-first simulation ----------------------------
 class Sim:
     """ComboTracker + TapHoldMachine with fake clock and recorded output."""
 
@@ -411,3 +411,192 @@ def test_capture_health_voice_ok_and_stream_error():
     assert health.state(0.2) == "ok"
     health.stream_error()
     assert health.state(0.3) == "error"
+
+
+# -- v1.0.2 smart punctuation skill -----------------------------------------
+
+PUNCT_CASES = [
+    # Bangla questions
+    ("তুমি কি আজকে অফিসে যাবা", "bn", "তুমি কি আজকে office-এ যাবা?"),
+    ("কেন মিটিংটা ক্যান্সেল হলো", "bn", "কেন meeting-টা cancel হলো?"),
+    ("তুমি আসবা নাকি আমি যাব", "bn", "তুমি আসবা নাকি আমি যাব?"),
+    ("ক্লায়েন্টের সাথে মিটিংটা কখন", "bn", "client-এর সাথে meeting-টা কখন?"),
+    ("তোমার বয়স কত", "bn", "তোমার বয়স কত?"),
+    ("কী হয়েছে তোমার", "bn", "কী হয়েছে তোমার?"),
+    ("আজকের ভিডিওটা আপলোড হয়েছে কিনা", "bn",
+     "আজকের video-টা upload হয়েছে কিনা?"),
+    ("তুমি যাবা তাই না", "bn", "তুমি যাবা তাই না?"),
+    # Bangla statements
+    ("আমি আজকে মিটিংয়ে যাব", "bn", "আমি আজকে meeting-এ যাব।"),
+    ("আমি জানি না কি হবে", "bn", "আমি জানি না কী হবে।"),
+    ("ডেলিভারি কবে হবে জানতে চাই", "bn", "delivery কবে হবে জানতে চাই।"),
+    ("সে দাঁড়াইয়া আছে", "bn", "সে দাঁড়াইয়া আছে।"),
+    ("প্রজেক্ট রিপোর্টটা আজকে পাঠাতে হবে", "bn",
+     "project report-টা আজকে পাঠাতে হবে।"),
+    # English questions / statements
+    ("what is the budget for this campaign", "en",
+     "What is the budget for this campaign?"),
+    ("can you send the report today", "en",
+     "Can you send the report today?"),
+    ("how many orders came today", "en", "How many orders came today?"),
+    ("is the website live now", "en", "Is the website live now?"),
+    ("you are coming tomorrow right", "en",
+     "You are coming tomorrow right?"),
+    ("the campaign is ready", "en", "The campaign is ready."),
+    ("do the work first", "en", "Do the work first."),
+    ("what i said was true", "en", "What I said was true."),
+    ("please check the website", "en", "Please check the website."),
+    # Mixed
+    ("settings-এ গিয়ে mic টা চেক করো", "bn",
+     "settings-এ গিয়ে mic-টা check করো।"),
+    ("setup file টা কোথায় রাখছো", "bn", "setup file-টা কোথায় রাখছো?"),
+    ("hotkey টা কাজ করতেছে না কেন", "bn", "hotkey-টা কাজ করছে না কেন?"),
+    ("নতুন version টা download করে install করো", "bn",
+     "নতুন version-টা download করে install করো।"),
+    # Exclamation
+    ("বাহ কাজটা খুব সুন্দর হয়েছে", "bn", "বাহ কাজটা খুব সুন্দর হয়েছে!"),
+    ("কি সুন্দর একটা ভিডিও", "bn", "কি সুন্দর একটা video!"),
+    ("wow this video went viral", "en", "Wow this video went viral!"),
+    # Commas
+    ("আমি কালকে অফিসে যাবো কিন্তু মিটিংটা অনলাইনে হবে", "bn",
+     "আমি কালকে office-এ যাব, কিন্তু meeting-টা online-এ হবে।"),
+    ("যখন ক্লায়েন্ট আসবে তখন আমাকে কল দিও", "bn",
+     "যখন client আসবে, তখন আমাকে কল দিও।"),
+    ("যদি বাজেট বাড়ে তাহলে আমরা আরো অ্যাড চালাব", "bn",
+     "যদি budget বাড়ে, তাহলে আমরা আরো ad চালাব।"),
+    ("আমি ভাত এবং ডাল এবং মাছ খাব", "bn", "আমি ভাত, ডাল এবং মাছ খাব।"),
+    ("if it rains we will stay home", "en",
+     "If it rains, we will stay home."),
+    ("the client wants a meeting tomorrow but the team is busy", "en",
+     "The client wants a meeting tomorrow, but the team is busy."),
+    # Wrong danda on a question is fixed, correct mark kept
+    ("তুমি কি যাবা।", "bn", "তুমি কি যাবা?"),
+    ("তুমি কি যাবা?", "bn", "তুমি কি যাবা?"),
+]
+
+
+def test_smart_punctuation_cases():
+    assert len(PUNCT_CASES) >= 30
+    for inp, lang, expected in PUNCT_CASES:
+        text = apply_dictionary(inp, []) if lang == "bn" else inp
+        out = clean_text(text, lang)
+        assert out == expected, f"{inp!r} -> {out!r} != {expected!r}"
+
+
+def test_punctuation_gap_segmentation():
+    words = [("তুমি", 0.0, 0.3), ("কি", 0.35, 0.5), ("যাবা", 0.55, 0.9),
+             ("আমি", 2.0, 2.3), ("যাব", 2.35, 2.7)]
+    out = clean_text("তুমি কি যাবা আমি যাব", "bn", words=words)
+    assert out == "তুমি কি যাবা? আমি যাব।", out
+    # Comma gap 0.35-0.8s inside one sentence.
+    words2 = [("আমি", 0.0, 0.3), ("আজকে", 0.35, 0.7),
+              ("অফিসে", 0.75, 1.1), ("যাব", 1.6, 1.9),
+              ("কালকে", 1.95, 2.3), ("আসব", 2.35, 2.7)]
+    out2 = clean_text("আমি আজকে অফিসে যাব কালকে আসব", "bn", words=words2)
+    assert "," in out2 and out2.endswith("।"), out2
+
+
+def test_example_corpus_all_pass():
+    from app.examples import EXAMPLES
+
+    assert len(EXAMPLES) >= 60
+    for inp, lang, expected in EXAMPLES:
+        text = apply_dictionary(inp, []) if lang == "bn" else inp
+        out = clean_text(text, lang)
+        assert out == expected, f"{inp!r} -> {out!r} != {expected!r}"
+
+
+def test_user_transcripts_regression():
+    from app.examples import TRANSCRIPT_1, TRANSCRIPT_2
+
+    out1 = clean_text(apply_dictionary(TRANSCRIPT_1, []), "bn")
+    for must in ("উপায়", "indicator", "question", "দাঁড়ি দিয়ে",
+                 "sentence", "instruction", "spike", "punctuation",
+                 "add করে দে", "হতে হয়", "face করছিলাম"):
+        assert must in out1, f"{must!r} missing in {out1!r}"
+    for banned in ("বয়স ছিল", "centre", "center", "দাঁড়িয়ে দিতেছে",
+                   "ইনস্ট্রাকশন", "পাঞ্চুয়েশন", "কোয়েশ্চেন"):
+        assert banned not in out1, f"{banned!r} still in {out1!r}"
+    out2 = clean_text(apply_dictionary(TRANSCRIPT_2, []), "bn")
+    for must in ("ব্যাপার হলো", "instruction-এ add", "দাঁড়ি use",
+                 "দাঁড়াইয়া লিখে দিয়েছে", "training-টা"):
+        assert must in out2, f"{must!r} missing in {out2!r}"
+    for banned in ("এক্সট্রাকশন", "ব্যবহার হলো", "দাড়ি"):
+        assert banned not in out2, f"{banned!r} still in {out2!r}"
+
+
+def test_context_corrections():
+    cases = [
+        ("দাঁড়াইয়া use করা হয় নাই", "দাঁড়ি use করা হয় নাই।"),
+        ("সে দাঁড়াইয়া আছে", "সে দাঁড়াইয়া আছে।"),
+        ("বোঝার কোনো বয়স ছিল না", "বোঝার কোনো উপায় ছিল না।"),
+        ("তোমার বয়স কত", "তোমার বয়স কত?"),
+        ("প্রশ্ন বোধক চিহ্ন", "প্রশ্নবোধক চিহ্ন।"),
+        ("আমি যাবো আর বলতেছি", "আমি যাব আর বলছি।"),
+    ]
+    for inp, expected in cases:
+        out = clean_text(apply_dictionary(inp, []), "bn")
+        assert out == expected, f"{inp!r} -> {out!r} != {expected!r}"
+
+
+def test_audio_capture_quality():
+    import numpy as np
+
+    from app.audio import (AdaptiveGain, gated_level, normalize_audio,
+                           trim_silence)
+
+    quiet = np.full(16000, 0.02, dtype="float32")
+    boosted = AdaptiveGain().process(quiet.copy())
+    assert float(np.max(np.abs(boosted))) > 0.05
+    loud = np.full(1600, 0.9, dtype="float32")
+    assert float(np.max(np.abs(AdaptiveGain().process(loud)))) <= 0.99
+    assert gated_level(0.001) == 0.0
+    assert gated_level(0.08) > 0.5
+    samples = np.concatenate([np.zeros(8000, dtype="float32"),
+                              np.full(16000, 0.1, dtype="float32"),
+                              np.zeros(8000, dtype="float32")])
+    trimmed = trim_silence(samples)
+    assert 16000 <= len(trimmed) <= 16000 + 2 * 2400 + 2
+    norm = normalize_audio(np.full(1600, 0.05, dtype="float32"))
+    assert float(np.max(np.abs(norm))) > 0.8
+
+
+def test_overlay_indicator_never_fades_away():
+    """Regression: v1.0.1 pill hid itself 160ms after fade-in because
+    finished->hide from fade-out stayed connected to the shared
+    animation. Show -> fade out -> show recording must stay visible."""
+    import os
+
+    os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
+    from PySide6.QtTest import QTest
+    from PySide6.QtWidgets import QApplication
+
+    from app.overlay import Pill
+
+    app = QApplication.instance() or QApplication([])
+    pill = Pill()
+    pill.show_info("Ready", "bn")
+    QTest.qWait(300)
+    assert pill.isVisible()
+    pill._fade_out()
+    QTest.qWait(400)
+    assert not pill.isVisible()
+    pill.show_recording("bn")
+    QTest.qWait(500)  # fade-in (160ms) long finished
+    assert pill.isVisible(), "recording pill hid itself after fade-in"
+    assert pill.timer_label.isVisible()
+    assert pill.timer_label.text() == "00:00"
+    pill.schedule_hide(100)  # must be ignored while recording
+    QTest.qWait(400)
+    assert pill.isVisible()
+    pill.show_warning("bn")
+    QTest.qWait(300)
+    assert pill.isVisible()
+    pill.show_done("আমি যাব।", "bn")
+    QTest.qWait(2400)
+    assert not pill.isVisible()
+    pill.show_recording("bn")
+    QTest.qWait(500)
+    assert pill.isVisible()
+    pill.hide_pill()
+    app.processEvents()

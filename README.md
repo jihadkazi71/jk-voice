@@ -1,6 +1,6 @@
 # JK Voice
 
-Version 1.0.1
+Version 1.0.2
 
 Bangla + English voice dictation, Wispr Flow style, kintu **100% local**.
 Telegram TinyASR engine diye chole. Kono cloud nai, kono API key nai,
@@ -42,11 +42,14 @@ double-click korle portable Python diye setup hoye jay.
   tarpor Ctrl press korleo Start menu ba FxSound khulbe na. Shudhu
   Windows key tap korle Start menu ager motoi khulbe, Win+E type
   shortcut-o kaj korbe.
-- Recording cholar somoy screen-er niche pill ta sobsomoy dekhabe:
-  lal/orange dot pulse korbe, waveform tomar asol voice level-e
-  norbe. Mic theke sound na ashle pill-e lal error dekhabe
-  ("Mic theke sound ashche na"), ar sound khub kom hole holud
-  warning dekhabe. Mane capture hocche kina sobsomoy bojha jabe.
+- Recording cholar somoy screen-er niche boro pill ta sobsomoy
+  dekhabe (v1.0.2 theke fade bug fix): lal dot pulse korbe, waveform
+  spike tomar asol voice level-e norbe, pashe elapsed timer (00:05)
+  cholbe, tray icon-eo lal recording dot asbe, ar start/stop-e halka
+  beep bajbe (Settings-e off kora jay). Mic theke sound na ashle
+  pill-e lal error dekhabe ("Mic theke sound ashche na"), ar sound
+  khub kom hole holud warning dekhabe. Mane capture hocche kina
+  sobsomoy bojha jabe.
 - Bolte bolte screen-er niche JK Voice pill-e live lekha, waveform ar
   language badge (বাংলা / EN) dekhabe.
 - **Language bodlano:** Ctrl+Shift+L, othoba tray icon-e right-click
@@ -78,14 +81,30 @@ History, About.
 Settings thake `%APPDATA%\JKVoice\settings.json`-e, history o sekhanei.
 Log: `%APPDATA%\JKVoice\jk-voice.log`.
 
+## Smart punctuation ar correction skill
+
+- Question korle **?**, statement-e **।** ba **.**, exclamation-e **!**,
+  clause-e comma, lomba dictation-e pause onujayi sentence vag.
+  "তুমি কি আজকে office-এ যাবা?" ar "আমি আজকে meeting-এ যাব।"
+  Rules: [docs/punctuation-skill.md](docs/punctuation-skill.md)
+- Context bujhe vul word thik kore: "দাঁড়াইয়া use করা হয় নাই" ->
+  "দাঁড়ি use করা হয় নাই", "কোনো বয়স ছিল না" -> "কোনো উপায় ছিল না",
+  kintu "সে দাঁড়াইয়া আছে" thik thake.
+  Rules: [docs/correction-skill.md](docs/correction-skill.md)
+- 68-ta example sentence regression test hisebe chole:
+  [docs/examples.md](docs/examples.md)
+- Sob local ar free. Kono cloud API nai, API key lage na.
+
 ## Problem hole
 
 - **Mic kaj kore na:** Windows Settings > Privacy & security > Microphone
   > "Let desktop apps access your microphone" on koro. Settings window-e
   sothik microphone select korecho kina dekho.
 - **Ctrl+Win dhorle pill ashe-jay / FxSound khule (v1.0.0 bug):**
-  v1.0.1-e fix hoyeche. Release page theke notun JK-Voice-Setup.exe
-  download kore abar install koro, settings theke jabe.
+  v1.0.1-e fix hoyeche. **Indicator dekhay na (v1.0.1 bug):** pill
+  fade-in sesh holei lukiye jeto, v1.0.2-e fix. Release page theke
+  notun JK-Voice-Setup.exe download kore abar install koro, settings
+  theke jabe.
 - **Pill-e lal error "Mic theke sound ashche na":** Mic theke kono
   audio ashche na. Settings window-e sothik microphone select koro,
   Windows mic privacy on ache kina dekho, onno app mic dhore rekheche

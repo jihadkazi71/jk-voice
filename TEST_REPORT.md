@@ -65,3 +65,33 @@ key-cap chips, history copy buttons, no overlap or truncation seen.
 - Installer first run, Ctrl+Win hook + Start menu suppression, paste
   into real apps, microphone capture, tray icon on Windows.
 - Sample audio is gTTS, not the user's voice.
+
+## v1.0.2 (1 Jan 2027)
+
+User real-PC test of v1.0.1: text correct, but capture indicator not
+visible and every sentence got a danda, questions included.
+
+- Indicator root cause: overlay reused one QPropertyAnimation;
+  fade-out connected finished->hide and fade-in never disconnected,
+  so the recording pill hid itself 160ms after appearing. Fixed with
+  separate fade-in/fade-out animations, hide guard while recording,
+  elapsed timer, bigger pill, cursor-screen placement, tray red-dot
+  recording icon, soft start/stop beep (settings toggle, default on).
+  Offscreen Qt regression test: show -> fade out -> show recording ->
+  still visible after 500ms; schedule_hide ignored while recording.
+- Smart punctuation skill (app/punctuation.py, docs/punctuation-skill.md):
+  question ?, statement danda/., exclamation !, clause commas,
+  gap-based sentence segmentation, reported speech quotes.
+- Context corrections (app/corrections.py, docs/correction-skill.md):
+  dariya/dari -> dari in punctuation context only, boyos -> upay in
+  bojhar context, extraction -> instruction, centre/center -> sentence,
+  dialect standardisation, English words in English script.
+- Example corpus app/examples.py: 68 cases, all pass, including the
+  user's two exact JK Voice dictations as regression tests.
+- Capture quality: adaptive mic gain, noise-gated waveform, silence
+  trim with 150ms pad, peak normalization, final beam 8.
+  Latency on 8.8s mixed sample: bn beam4 0.97s / beam8 0.69s,
+  en dual beam4 0.61s / beam8 0.43s (warm). Mixed pipeline final
+  texts unchanged, English words 4/4 and 10/10.
+- Unit tests 43 passed, hotkey simulation 7/7, selftest OK,
+  version JK Voice 1.0.2. All local, no cloud API.

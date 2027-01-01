@@ -6,23 +6,28 @@ Glassy deep-ink pill, JK mark, language badge, fade in/out.
 """
 from __future__ import annotations
 
+import logging
+import time
 from collections import deque
 
 from PySide6.QtCore import QEasingCurve, QPropertyAnimation, Qt, QTimer
-from PySide6.QtGui import QColor, QGuiApplication, QLinearGradient, QPainter, QPen
+from PySide6.QtGui import (QColor, QCursor, QGuiApplication,
+                           QLinearGradient, QPainter, QPen)
+
+log = logging.getLogger(__name__)
 from PySide6.QtWidgets import QHBoxLayout, QLabel, QWidget
 
 from . import theme
 from .assets import logo_pixmap
 
-BAR_COUNT = 20
+BAR_COUNT = 24
 
 
 class Waveform(QWidget):
     def __init__(self, parent=None):
         super().__init__(parent)
         self.levels = deque([0.06] * BAR_COUNT, maxlen=BAR_COUNT)
-        self.setFixedSize(BAR_COUNT * 6, 34)
+        self.setFixedSize(BAR_COUNT * 6, 42)
 
     def push_level(self, level: float) -> None:
         self.levels.append(max(0.06, min(1.0, level)))
@@ -69,7 +74,7 @@ class Pill(QWidget):
         self._base_text = ""
 
         self.logo = QLabel()
-        pixmap = logo_pixmap(34)
+        pixmap = logo_pixmap(40)
         if not pixmap.isNull():
             self.logo.setPixmap(pixmap)
         self.logo.setStyleSheet("background: transparent;")
@@ -78,9 +83,14 @@ class Pill(QWidget):
         self.wave = Waveform()
         self.text = QLabel("")
         self.text.setStyleSheet(
-            f"color: {theme.CREAM}; font-size: 14px; font-weight: 600;"
+            f"color: {theme.CREAM}; font-size: 15px; font-weight: 600;"
             "background: transparent;")
         self.text.setMaximumWidth(460)
+        self.timer_label = QLabel("00:00")
+        self.timer_label.setStyleSheet(
+            f"color: {theme.ORANGE_LIGHT}; font-size: 14px;"
+            "font-weight: 800; background: transparent;")
+        self.timer_label.hide()
         self.badge = QLabel("বাংলা")
         self.badge.setObjectName("badge")
         self.badge.setStyleSheet(
@@ -88,23 +98,35 @@ class Pill(QWidget):
             "padding: 3px 10px; font-size: 11px; font-weight: 800;")
 
         layout = QHBoxLayout(self)
-        layout.setContentsMargins(14, 11, 16, 11)
-        layout.setSpacing(11)
+        layout.setContentsMargins(16, 13, 18, 13)
+        layout.setSpacing(12)
         layout.addWidget(self.logo)
         layout.addWidget(self.dot)
         layout.addWidget(self.wave)
         layout.addWidget(self.text)
+        layout.addWidget(self.timer_label)
         layout.addWidget(self.badge)
 
         self._hide_timer = QTimer(self)
         self._hide_timer.setSingleShot(True)
         self._hide_timer.timeout.connect(self._fade_out)
         self._pulse = QTimer(self)
-        self._pulse.setInterval(420)
+        self._pulse.setInterval(200)
         self._pulse.timeout.connect(self._tick)
-        self._fade = QPropertyAnimation(self, b"windowOpacity", self)
-        self._fade.setDuration(160)
-        self._fade.setEasingCurve(QEasingCurve.OutCubic)
+        # Separate fade-in / fade-out animations. v1.0.1 reused one
+        # animation and connected finished->hide on fade-out; the next
+        # fade-in then fired hide() 160ms after appearing, so the
+        # recording indicator vanished. Never share the animation.
+        self._fade_in = QPropertyAnimation(self, b"windowOpacity", self)
+        self._fade_in.setDuration(160)
+        self._fade_in.setEasingCurve(QEasingCurve.OutCubic)
+        self._fade_out_anim = QPropertyAnimation(
+            self, b"windowOpacity", self)
+        self._fade_out_anim.setDuration(160)
+        self._fade_out_anim.setEasingCurve(QEasingCurve.OutCubic)
+        self._fade_out_anim.finished.connect(self._on_fade_out_finished)
+        self._hiding = False
+        self._record_started = None
         self.hide()
 
     # -- painting ---------------------------------------------------------
@@ -130,41 +152,60 @@ class Pill(QWidget):
 
     def _place(self):
         self.adjustSize()
-        screen = QGuiApplication.primaryScreen()
+        screen = QGuiApplication.screenAt(QCursor.pos()) or \
+            QGuiApplication.primaryScreen()
         if screen is not None:
             geo = screen.availableGeometry()
             x = geo.x() + (geo.width() - self.width()) // 2
-            y = geo.y() + geo.height() - self.height() - 54
+            y = geo.y() + geo.height() - self.height() - 28
             self.move(x, y)
 
     def _show(self):
         self._hide_timer.stop()
-        self._fade.stop()
+        self._hiding = False
+        self._fade_out_anim.stop()
         self._place()
         if not self.isVisible():
             self.setWindowOpacity(0.0)
             self.show()
-            self._fade.setStartValue(0.0)
-            self._fade.setEndValue(1.0)
-            self._fade.start()
+            self._fade_in.stop()
+            self._fade_in.setStartValue(0.0)
+            self._fade_in.setEndValue(1.0)
+            self._fade_in.start()
         else:
+            self._fade_in.stop()
             self.setWindowOpacity(1.0)
         self.raise_()
+        log.info("pill show state=%s", self._state)
 
     def _fade_out(self):
+        if self._state in ("recording", "warning", "capture_error",
+                           "loading"):
+            log.info("pill hide blocked while %s", self._state)
+            return
         self._pulse.stop()
-        self._fade.stop()
-        self._fade.setStartValue(self.windowOpacity())
-        self._fade.setEndValue(0.0)
-        try:
-            self._fade.finished.disconnect()
-        except Exception:
-            pass
-        self._fade.finished.connect(self.hide)
-        self._fade.start()
+        self._hiding = True
+        self._fade_in.stop()
+        self._fade_out_anim.stop()
+        self._fade_out_anim.setStartValue(self.windowOpacity())
+        self._fade_out_anim.setEndValue(0.0)
+        self._fade_out_anim.start()
+
+    def _on_fade_out_finished(self):
+        # Only hide for a fade-out we started, never after a fade-in.
+        if self._hiding and self._state not in (
+                "recording", "warning", "capture_error", "loading"):
+            log.info("pill hide state=%s", self._state)
+            self.hide()
+        self._hiding = False
 
     def _tick(self):
         self._pulse_on = not self._pulse_on
+        if self._record_started is not None and self._state in (
+                "recording", "warning", "capture_error", "loading"):
+            elapsed = int(time.monotonic() - self._record_started)
+            self.timer_label.setText(
+                f"{elapsed // 60:02d}:{elapsed % 60:02d}")
         if self._state == "recording":
             color = theme.ORANGE_LIGHT if self._pulse_on else theme.ORANGE_DEEP
             self.dot.setStyleSheet(
@@ -192,6 +233,9 @@ class Pill(QWidget):
 
     def show_recording(self, language: str):
         self._state = "recording"
+        self._record_started = time.monotonic()
+        self.timer_label.setText("00:00")
+        self.timer_label.show()
         self.set_language(language)
         self._set_dot("●", theme.ORANGE_LIGHT)
         self.wave.reset()
@@ -265,7 +309,14 @@ class Pill(QWidget):
         self._pulse.start()
         self._show()
 
-    def schedule_hide(self, delay_ms: int = 3000):
+    def schedule_hide(self, delay_ms: int = 3000, force: bool = False):
+        if not force and self._state in (
+                "recording", "warning", "capture_error", "loading"):
+            log.info("pill schedule_hide ignored while %s", self._state)
+            return
+        if force:
+            # Recording has ended (capture error path): allow fade-out.
+            self._state = "error"
         self._hide_timer.start(delay_ms)
 
     def show_processing(self, language: str):
@@ -286,6 +337,8 @@ class Pill(QWidget):
 
     def show_done(self, text: str, language: str):
         self._state = "done"
+        self._record_started = None
+        self.timer_label.hide()
         self._pulse.stop()
         self.set_language(language)
         self._set_dot("✓", theme.GREEN, 17)
@@ -298,6 +351,8 @@ class Pill(QWidget):
 
     def show_error(self, message: str):
         self._state = "error"
+        self._record_started = None
+        self.timer_label.hide()
         self._pulse.stop()
         self._set_dot("!", theme.RED, 17)
         self.wave.hide()
@@ -310,6 +365,8 @@ class Pill(QWidget):
 
     def show_info(self, message: str, language: str = "bn"):
         self._state = "info"
+        self._record_started = None
+        self.timer_label.hide()
         self._pulse.stop()
         self.set_language(language)
         self._set_dot("●", theme.ORANGE_LIGHT)
@@ -321,10 +378,12 @@ class Pill(QWidget):
 
     def _reset_text_style(self):
         self.text.setStyleSheet(
-            f"color: {theme.CREAM}; font-size: 14px; font-weight: 600;"
+            f"color: {theme.CREAM}; font-size: 15px; font-weight: 600;"
             "background: transparent;")
 
     def hide_pill(self):
         self._pulse.stop()
         self._hide_timer.stop()
+        self._record_started = None
+        self.timer_label.hide()
         self.hide()

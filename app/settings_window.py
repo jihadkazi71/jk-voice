@@ -175,7 +175,10 @@ class SettingsWindow(QWidget):
         self.paste_combo.addItem("Type kore likhbe (paste block hole)", "type")
         self.paste_combo.addItem("Shudhu clipboard-e copy", "clipboard")
 
-        self.punctuation_check = ToggleSwitch("Punctuation auto bosabe (। / .)")
+        self.punctuation_check = ToggleSwitch(
+            "Smart punctuation (question-e ?, statement-e । / .)")
+        self.beep_check = ToggleSwitch(
+            "Recording start/stop-e halka beep bajbe")
         self.filler_check = ToggleSwitch(
             "Filler word bad dibe (মানে, আসলে, um, uh)")
         self.code_switch_check = ToggleSwitch(
@@ -280,6 +283,7 @@ class SettingsWindow(QWidget):
                        "Auto paste sobcheye fast. Kono app paste block korle "
                        "type mode, ba shudhu clipboard-e copy."),
                 self.punctuation_check,
+                self.beep_check,
                 self.filler_check,
             ]),
             _card("Microphone", [
@@ -401,6 +405,7 @@ class SettingsWindow(QWidget):
         self.paste_combo.setCurrentIndex(
             max(0, self.paste_combo.findData(s.paste_mode)))
         self.punctuation_check.setChecked(s.punctuation)
+        self.beep_check.setChecked(s.beep)
         self.filler_check.setChecked(s.remove_fillers)
         self.code_switch_check.setChecked(s.code_switch)
         self.dual_model_check.setChecked(s.dual_model)
@@ -463,6 +468,7 @@ class SettingsWindow(QWidget):
         s.mic_device = self.mic_combo.currentData() or ""
         s.paste_mode = self.paste_combo.currentData()
         s.punctuation = self.punctuation_check.isChecked()
+        s.beep = self.beep_check.isChecked()
         s.remove_fillers = self.filler_check.isChecked()
         s.code_switch = self.code_switch_check.isChecked()
         s.dual_model = self.dual_model_check.isChecked()

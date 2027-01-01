@@ -105,7 +105,7 @@ class Paster:
         keyboard.write(text, delay=0.005)
 
 
-def make_tray_icon(size: int = 64):
+def make_tray_icon(size: int = 64, recording: bool = False):
     """JK Voice logo icon from bundled assets, drawn fallback if missing."""
     from PySide6.QtCore import Qt
     from PySide6.QtGui import QColor, QFont, QIcon, QPainter, QPixmap
@@ -119,8 +119,22 @@ def make_tray_icon(size: int = 64):
         path = asset_path(name)
         if path.is_file():
             icon.addFile(str(path))
-    if not icon.isNull():
+    if not icon.isNull() and not recording:
         return icon
+    if recording:
+        # Backup capture indicator: red dot badge on the tray icon.
+        base = icon.pixmap(size, size) if not icon.isNull() else None
+        if base is not None and not base.isNull():
+            painter = QPainter(base)
+            painter.setRenderHint(QPainter.Antialiasing)
+            painter.setPen(Qt.NoPen)
+            painter.setBrush(QColor("#EF4444"))
+            r = max(10, size // 3)
+            painter.drawEllipse(size - r - 2, 2, r, r)
+            painter.setBrush(QColor("#FFFFFF"))
+            painter.drawEllipse(size - r + 3, 7, r - 10, r - 10)
+            painter.end()
+            return QIcon(base)
     pixmap = QPixmap(size, size)
     pixmap.fill(Qt.transparent)
     painter = QPainter(pixmap)
@@ -135,3 +149,23 @@ def make_tray_icon(size: int = 64):
     painter.drawText(pixmap.rect(), Qt.AlignCenter, "JK")
     painter.end()
     return QIcon(pixmap)
+
+
+def play_beep(kind: str = "start") -> None:
+    """Soft start/stop beep on Windows, no-op elsewhere. Never blocks."""
+    import sys
+    import threading
+
+    if not sys.platform.startswith("win"):
+        return
+    freq, dur = (880, 90) if kind == "start" else (620, 90)
+
+    def _beep():
+        try:
+            import winsound
+
+            winsound.Beep(freq, dur)
+        except Exception:
+            pass
+
+    threading.Thread(target=_beep, daemon=True).start()

@@ -14,7 +14,7 @@ from PySide6.QtNetwork import QLocalServer, QLocalSocket
 from PySide6.QtWidgets import QApplication, QMenu, QSystemTrayIcon
 
 from . import APP_NAME, __version__
-from .audio import MicError, MicRecorder
+from .audio import MicError, MicRecorder, normalize_audio, trim_silence
 from .capture_health import CaptureHealth
 from .cleanup import clean_text
 from .codeswitch import apply_dictionary, dual_model_replace, parse_user_pairs
@@ -22,7 +22,9 @@ from .config import Store, app_data_dir
 from .engine import Engine, EngineError, events_to_text
 from .hotkeys import GlobalHotkeys, TapHoldMachine, format_hotkey
 from .overlay import Pill
-from .platform_utils import Paster, get_autostart, make_tray_icon, set_autostart
+from .corrections import DOMAIN_CONTEXT_TERMS
+from .platform_utils import (Paster, get_autostart, make_tray_icon,
+                             play_beep, set_autostart)
 from .settings_window import SettingsWindow
 from .welcome import WelcomeWindow
 
@@ -85,7 +87,8 @@ class Session(threading.Thread):
         app = self.app
         settings = app.store.settings
         context = ", ".join(
-            w.split("=")[-1].strip() for w in settings.dictionary) or None
+            [w.split("=")[-1].strip() for w in settings.dictionary]
+            + DOMAIN_CONTEXT_TERMS) or None
         try:
             self.recorder.start()
         except MicError as exc:
@@ -117,12 +120,16 @@ class Session(threading.Thread):
 
         audio = (np.concatenate(audio_chunks) if audio_chunks
                  else np.zeros(0, dtype="float32"))
+        # Final pass quality: trim silence, normalize quiet voice,
+        # wider beam than streaming (latency measured in tests).
+        audio = normalize_audio(trim_silence(audio))
+        final_beam = max(settings.beam, 8)
         duration = len(audio) / 16000.0
         raw_text = display.strip()
         if not raw_text and duration > 0.4:
             try:
                 raw_text = app.engine.transcribe_buffer(
-                    audio, self.language, context=context, beam=settings.beam)
+                    audio, self.language, context=context, beam=final_beam)
             except Exception as exc:
                 log.warning("fallback transcribe fail: %s", exc)
 
@@ -135,7 +142,7 @@ class Session(threading.Thread):
                 t0 = time.monotonic()
                 try:
                     en_result = app.engine.transcribe_words(
-                        audio, "en", context=context, beam=settings.beam)
+                        audio, "en", context=context, beam=final_beam)
                     text, dual_replacements = dual_model_replace(
                         committed, list(en_result.words), pairs)
                 except Exception as exc:
@@ -143,12 +150,15 @@ class Session(threading.Thread):
                 dual_seconds = time.monotonic() - t0
             text = apply_dictionary(text, pairs)
 
+        word_timings = [(getattr(w, "text", ""), getattr(w, "start", 0.0),
+                         getattr(w, "end", 0.0)) for w in committed]
         text = clean_text(
             text,
             language=self.language,
             punctuation=settings.punctuation,
             remove_fillers=settings.remove_fillers,
             dictionary=settings.dictionary,
+            words=word_timings or None,
         )
         app.bridge.session_done.emit({
             "text": text,
@@ -414,6 +424,13 @@ class JKVoiceApp(QObject):
             self.machine._latched = True
             self.start_dictation()
 
+    def _set_tray_recording(self, recording: bool):
+        self.tray.setIcon(make_tray_icon(recording=recording))
+        if recording:
+            self.tray.setToolTip("JK Voice recording - voice capture hocche")
+        else:
+            self._sync_tray()
+
     def start_dictation(self):
         if self.session is not None or self.processing:
             return
@@ -426,6 +443,9 @@ class JKVoiceApp(QObject):
         else:
             self.pill.show_recording(language)
         self._health_timer.start()
+        self._set_tray_recording(True)
+        if self.store.settings.beep:
+            play_beep("start")
         self.session.start()
         log.info("dictation start lang=%s", language)
 
@@ -434,10 +454,13 @@ class JKVoiceApp(QObject):
             return
         self._health_timer.stop()
         self.processing = True
+        self._set_tray_recording(False)
+        if self.store.settings.beep:
+            play_beep("stop")
         if self._capture_failed or self.session.health.frames == 0:
             self._capture_failed = True
             self.pill.show_capture_error(self.session.language)
-            self.pill.schedule_hide(3000)
+            self.pill.schedule_hide(3000, force=True)
         else:
             self.pill.show_processing(self.session.language)
         self.session.stop()
@@ -451,7 +474,7 @@ class JKVoiceApp(QObject):
         if self._capture_failed:
             self._capture_failed = False
             log.info("capture failed, no paste attempt")
-            self.pill.schedule_hide(3000)
+            self.pill.schedule_hide(3000, force=True)
             return
         text = result["text"]
         log.info("done lang=%s dur=%.1fs total=%.1fs dual=%.2fs text=%r raw=%r",
@@ -475,6 +498,7 @@ class JKVoiceApp(QObject):
             self.pill.show_done(text, result["language"])
 
     def _on_session_error(self, message: str):
+        self._set_tray_recording(False)
         self.session = None
         self.processing = False
         self._health_timer.stop()

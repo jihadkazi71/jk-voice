@@ -51,6 +51,7 @@ class MicRecorder:
         self.chunks: queue.Queue = queue.Queue()
         self._stream = None
         self.level = 0.0
+        self._gain = AdaptiveGain()
 
     def start(self) -> None:
         import sounddevice as sd
@@ -59,11 +60,12 @@ class MicRecorder:
             if status:
                 log.debug("mic status: %s", status)
             samples = indata[:, 0].copy()  # float32 mono
-            self.chunks.put(samples)
             import numpy as np
 
             rms = float(np.sqrt(np.mean(np.square(samples)))) if len(samples) else 0.0
-            self.level = min(1.0, rms * 6.0)
+            self.level = gated_level(rms)
+            # Quiet voice gets boosted before TinyASR hears it.
+            self.chunks.put(self._gain.process(samples))
             if self.on_frame is not None:
                 self.on_frame(rms)
             if self.on_level is not None:
@@ -94,3 +96,66 @@ class MicRecorder:
                 pass
             self._stream = None
         self.chunks.put(None)  # end marker for the consumer
+
+
+# -- capture quality: gain, gate, trim, normalize ---------------------------
+
+def gated_level(rms: float) -> float:
+    """Waveform level 0..1 with a noise floor, so spike means voice."""
+    return max(0.0, min(1.0, (rms - 0.004) * 9.0))
+
+
+class AdaptiveGain:
+    """Boost a quiet voice toward a target peak, never clip hard."""
+
+    def __init__(self, target_peak: float = 0.7, max_gain: float = 4.0):
+        self.target_peak = target_peak
+        self.max_gain = max_gain
+        self.gain = 1.0
+
+    def process(self, samples):
+        import numpy as np
+
+        if len(samples) == 0:
+            return samples
+        peak = float(np.max(np.abs(samples)))
+        if peak > 0.005:
+            desired = min(self.max_gain,
+                          max(1.0, self.target_peak / peak))
+            # Smooth toward desired so volume does not pump.
+            self.gain += (desired - self.gain) * 0.6
+        if self.gain <= 1.01:
+            return samples
+        return np.clip(samples * self.gain, -0.99, 0.99).astype("float32")
+
+
+def trim_silence(samples, sample_rate: int = SAMPLE_RATE,
+                 pad_ms: int = 150, threshold: float = 0.008):
+    """Trim leading/trailing silence, keep pad_ms of context."""
+    import numpy as np
+
+    if len(samples) == 0:
+        return samples
+    loud = np.where(np.abs(samples) > threshold)[0]
+    if len(loud) == 0:
+        return samples
+    pad = int(sample_rate * pad_ms / 1000)
+    start = max(0, int(loud[0]) - pad)
+    end = min(len(samples), int(loud[-1]) + pad + 1)
+    return samples[start:end]
+
+
+def normalize_audio(samples, target_peak: float = 0.89,
+                    max_gain: float = 16.0):
+    """Peak-normalize final audio for the transcription pass."""
+    import numpy as np
+
+    if len(samples) == 0:
+        return samples
+    peak = float(np.max(np.abs(samples)))
+    if peak <= 0.001:
+        return samples
+    gain = min(max_gain, target_peak / peak)
+    if gain <= 1.01:
+        return samples
+    return np.clip(samples * gain, -0.99, 0.99).astype("float32")

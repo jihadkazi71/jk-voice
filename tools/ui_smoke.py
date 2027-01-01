@@ -48,6 +48,10 @@ def main():
 
     pill = Pill()
     pill.show_recording("bn")
+    import time as _time
+
+    pill._record_started = _time.monotonic() - 7
+    pill._tick()
     for level in (0.2, 0.5, 0.9, 0.4, 0.7, 0.3, 0.85, 0.5, 0.65, 0.35):
         pill.push_level(level)
     pill.set_partial("আমি আজকে meeting-এ client-এর সাথে")
@@ -71,6 +75,17 @@ def main():
     app.processEvents()
     pill.grab().save(str(out / "jk-pill-done.png"))
     print("jk-pill-done.png", (out / "jk-pill-done.png").stat().st_size)
+    pill.show_warning("bn")
+    pill.setWindowOpacity(1.0)
+    app.processEvents()
+    pill.grab().save(str(out / "jk-pill-warning.png"))
+    print("jk-pill-warning.png", (out / "jk-pill-warning.png").stat().st_size)
+
+    pill.show_capture_error("bn")
+    pill.setWindowOpacity(1.0)
+    app.processEvents()
+    pill.grab().save(str(out / "jk-pill-error.png"))
+    print("jk-pill-error.png", (out / "jk-pill-error.png").stat().st_size)
     print("UI SMOKE OK")
 
 

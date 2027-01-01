@@ -42,7 +42,7 @@ def run_selftest() -> int:
 
         from app import APP_NAME, __version__
         assert APP_NAME == "JK Voice", APP_NAME
-        assert __version__ == "1.0.1", __version__
+        assert __version__ == "1.0.2", __version__
 
     def assets():
         from app.assets import asset_path
@@ -80,6 +80,10 @@ def run_selftest() -> int:
         assert clean_text("hello world i am ready", "en") == \
             "Hello world I am ready."
         assert clean_text("আমি আজকে যাব", "bn") == "আমি আজকে যাব।"
+        # Smart punctuation: question gets ?, not danda.
+        assert clean_text("তুমি কি আজকে যাবা", "bn") == "তুমি কি আজকে যাবা?"
+        assert clean_text("দাঁড়াইয়া use করা হয় নাই", "bn") == \
+            "দাঁড়ি use করা হয় নাই।"
 
     def hotkeys():
         from app.hotkeys import TapHoldMachine, format_hotkey, parse_hotkey
@@ -100,5 +104,5 @@ def run_selftest() -> int:
     if failed:
         print(f"SELFTEST FAIL: {', '.join(failed)}")
         return 1
-    print("SELFTEST OK: JK Voice 1.0.1")
+    print("SELFTEST OK: JK Voice 1.0.2")
     return 0

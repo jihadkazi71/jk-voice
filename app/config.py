@@ -89,6 +89,7 @@ class Settings:
     code_switch: bool = True   # English word English script-e (Bangla bakke)
     dual_model: bool = True    # en model diye final check (smart mode)
     welcomed: bool = False     # first-run welcome card shown once
+    beep: bool = True          # soft start/stop beep (capture feedback)
 
     def validate(self) -> "Settings":
         if self.language not in ("bn", "en"):
